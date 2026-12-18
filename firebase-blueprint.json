@@ -1,0 +1,321 @@
+{
+  "entities": {
+    "UserWorkspace": {
+      "title": "UserWorkspace",
+      "description": "User profile, virtual portfolio summary, risk limits, browser policy, and preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "startingBalanceUsd": { "type": "number" },
+        "virtualBalanceUsd": { "type": "number" },
+        "realizedPnlUsd": { "type": "number" },
+        "totalFeesUsd": { "type": "number" },
+        "emergencyStopActive": { "type": "boolean" },
+        "paperAutoModeActive": { "type": "boolean" },
+        "consecutiveLosses": { "type": "integer" },
+        "timezone": { "type": "string" },
+        "language": { "type": "string", "enum": ["en", "bn"] },
+        "themeMode": { "type": "string", "enum": ["DARK", "SYSTEM"] },
+        "backendBaseUrl": { "type": "string" },
+        "aiProviderLabel": { "type": "string" },
+        "marketDataMode": { "type": "string", "enum": ["LIVE_PUBLIC_API", "HISTORICAL_DEMO"] },
+        "httpsOnlyBrowser": { "type": "boolean" },
+        "domainPolicyMode": { "type": "string", "enum": ["ALLOW_ALL_HTTPS", "ALLOWLIST_ONLY"] },
+        "allowedDomains": { "type": "array" },
+        "blockedDomains": { "type": "array" },
+        "watchlistSymbols": { "type": "array" },
+        "maxDailyLossUsd": { "type": "number" },
+        "maxPositionSizeUsd": { "type": "number" },
+        "maxOpenPositions": { "type": "integer" },
+        "maxPortfolioExposurePct": { "type": "number" },
+        "maxConsecutiveLosses": { "type": "integer" },
+        "requireStopLoss": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "startingBalanceUsd", "virtualBalanceUsd", "createdAt", "updatedAt"]
+    },
+    "BrowserBookmark": {
+      "title": "BrowserBookmark",
+      "description": "User-saved HTTPS browser bookmark without session tokens.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "url": { "type": "string" },
+        "category": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "url", "category", "createdAt", "updatedAt"]
+    },
+    "BrowserHistoryEntry": {
+      "title": "BrowserHistoryEntry",
+      "description": "Metadata-only browsing history entry (no cookies or credentials).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "url": { "type": "string" },
+        "host": { "type": "string" },
+        "visitedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "url", "host", "visitedAtMs", "createdAt", "updatedAt"]
+    },
+    "AiAnalysisRecord": {
+      "title": "AiAnalysisRecord",
+      "description": "Structured AI market research output generated via Gemini.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "symbol": { "type": "string" },
+        "timeframe": { "type": "string" },
+        "trend": { "type": "string" },
+        "bias": { "type": "string", "enum": ["BULLISH", "BEARISH", "NEUTRAL"] },
+        "confidenceScore": { "type": "integer" },
+        "volatility": { "type": "string" },
+        "indicatorSummary": { "type": "string" },
+        "supportLevels": { "type": "array" },
+        "resistanceLevels": { "type": "array" },
+        "scenarios": { "type": "array" },
+        "riskWarnings": { "type": "array" },
+        "calibrationNote": { "type": "string" },
+        "dataSource": { "type": "string" },
+        "provider": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "symbol", "timeframe", "trend", "bias", "confidenceScore", "volatility", "indicatorSummary", "dataSource", "provider", "createdAt", "updatedAt"]
+    },
+    "SimulatedOrder": {
+      "title": "SimulatedOrder",
+      "description": "Paper trading simulated order and position lifecycle record.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "symbol": { "type": "string" },
+        "category": { "type": "string", "enum": ["FOREX", "CRYPTO"] },
+        "side": { "type": "string", "enum": ["BUY", "SELL"] },
+        "orderType": { "type": "string", "enum": ["MARKET", "LIMIT"] },
+        "status": { "type": "string", "enum": ["OPEN", "CLOSED", "CANCELLED", "REJECTED"] },
+        "quantity": { "type": "number" },
+        "notionalUsd": { "type": "number" },
+        "entryPrice": { "type": "number" },
+        "exitPrice": { "type": "number" },
+        "stopLossPrice": { "type": "number" },
+        "takeProfitPrice": { "type": "number" },
+        "feeUsd": { "type": "number" },
+        "spreadBps": { "type": "number" },
+        "slippageBps": { "type": "number" },
+        "realizedPnlUsd": { "type": "number" },
+        "strategyName": { "type": "string" },
+        "analysisId": { "type": "string" },
+        "idempotencyKey": { "type": "string" },
+        "notes": { "type": "string" },
+        "executedAtMs": { "type": "integer" },
+        "closedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "symbol", "category", "side", "orderType", "status", "quantity", "notionalUsd", "entryPrice", "stopLossPrice", "takeProfitPrice", "feeUsd", "strategyName", "idempotencyKey", "executedAtMs", "createdAt", "updatedAt"]
+    },
+    "LedgerTransaction": {
+      "title": "LedgerTransaction",
+      "description": "Immutable virtual portfolio transaction ledger entry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "txType": { "type": "string", "enum": ["VIRTUAL_DEPOSIT", "ORDER_OPEN", "ORDER_CLOSE", "FEE", "SPORTS_BET_OPEN", "SPORTS_BET_WIN", "SPORTS_BET_LOSS", "SPORTS_BET_VOID"] },
+        "amountUsd": { "type": "number" },
+        "balanceAfterUsd": { "type": "number" },
+        "referenceId": { "type": "string" },
+        "description": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "txType", "amountUsd", "balanceAfterUsd", "description", "createdAt"]
+    },
+    "StrategyConfig": {
+      "title": "StrategyConfig",
+      "description": "Configurable trading research strategy and latest backtest metrics.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "strategyType": { "type": "string", "enum": ["TREND_FOLLOWING", "MEAN_REVERSION", "BREAKOUT"] },
+        "enabled": { "type": "boolean" },
+        "fastPeriod": { "type": "integer" },
+        "slowPeriod": { "type": "integer" },
+        "rsiPeriod": { "type": "integer" },
+        "rsiOversold": { "type": "number" },
+        "rsiOverbought": { "type": "number" },
+        "stopLossAtrMult": { "type": "number" },
+        "takeProfitAtrMult": { "type": "number" },
+        "lastBacktestWinRate": { "type": "number" },
+        "lastBacktestNetPnl": { "type": "number" },
+        "lastBacktestMaxDrawdown": { "type": "number" },
+        "lastBacktestTrades": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "strategyType", "enabled", "fastPeriod", "slowPeriod", "rsiPeriod", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable system and risk audit event log.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "eventType": { "type": "string" },
+        "severity": { "type": "string", "enum": ["INFO", "WARNING", "CRITICAL"] },
+        "message": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "eventType", "severity", "message", "createdAt"]
+    },
+    "SportsConfig": {
+      "title": "SportsConfig",
+      "description": "User preferences for authorized odds providers and virtual bankroll limits.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "selectedProviders": { "type": "array" },
+        "preferredSports": { "type": "array" },
+        "maxBetStakeUsd": { "type": "number" },
+        "maxOpenVirtualBets": { "type": "integer" },
+        "maxSportsDailyLossUsd": { "type": "number" },
+        "liveAutoRefresh": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "selectedProviders", "preferredSports", "maxBetStakeUsd", "maxOpenVirtualBets", "maxSportsDailyLossUsd", "liveAutoRefresh", "createdAt", "updatedAt"]
+    },
+    "SportsPrediction": {
+      "title": "SportsPrediction",
+      "description": "Calibrated AI match outcome probability and value-odds analysis.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "matchId": { "type": "string" },
+        "matchTitle": { "type": "string" },
+        "sport": { "type": "string", "enum": ["FOOTBALL", "CRICKET", "TENNIS", "BASKETBALL", "OTHER"] },
+        "league": { "type": "string" },
+        "predictedOutcome": { "type": "string" },
+        "homeProbPct": { "type": "number" },
+        "drawProbPct": { "type": "number" },
+        "awayProbPct": { "type": "number" },
+        "modelConfidencePct": { "type": "integer" },
+        "uncertaintyPct": { "type": "number" },
+        "sufficiencyStatus": { "type": "string", "enum": ["SUFFICIENT", "INSUFFICIENT_DATA"] },
+        "valueSummary": { "type": "string" },
+        "reasoning": { "type": "array" },
+        "uncertaintyNote": { "type": "string" },
+        "oddsProvider": { "type": "string" },
+        "dataSource": { "type": "string" },
+        "providerUsed": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "matchId", "matchTitle", "sport", "league", "predictedOutcome", "homeProbPct", "drawProbPct", "awayProbPct", "modelConfidencePct", "uncertaintyPct", "sufficiencyStatus", "valueSummary", "reasoning", "uncertaintyNote", "oddsProvider", "dataSource", "providerUsed", "createdAt", "updatedAt"]
+    },
+    "VirtualBet": {
+      "title": "VirtualBet",
+      "description": "Simulated paper bet placed against virtual bankroll (no real-money wagering).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "matchId": { "type": "string" },
+        "matchTitle": { "type": "string" },
+        "sport": { "type": "string", "enum": ["FOOTBALL", "CRICKET", "TENNIS", "BASKETBALL", "OTHER"] },
+        "market": { "type": "string" },
+        "selectedOutcome": { "type": "string" },
+        "oddsProvider": { "type": "string" },
+        "oddsDecimal": { "type": "number" },
+        "stakeUsd": { "type": "number" },
+        "potentialReturnUsd": { "type": "number" },
+        "predictedProbPct": { "type": "number" },
+        "status": { "type": "string", "enum": ["OPEN", "WON", "LOST", "VOID"] },
+        "settledPnlUsd": { "type": "number" },
+        "predictionId": { "type": "string" },
+        "idempotencyKey": { "type": "string" },
+        "notes": { "type": "string" },
+        "placedAtMs": { "type": "integer" },
+        "settledAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "matchId", "matchTitle", "sport", "market", "selectedOutcome", "oddsProvider", "oddsDecimal", "stakeUsd", "potentialReturnUsd", "predictedProbPct", "status", "settledPnlUsd", "predictionId", "idempotencyKey", "notes", "placedAtMs", "settledAtMs", "createdAt", "updatedAt"]
+    },
+    "PriceAlert": {
+      "title": "PriceAlert",
+      "description": "User-configured market price threshold alert.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "symbol": { "type": "string" },
+        "direction": { "type": "string", "enum": ["ABOVE", "BELOW"] },
+        "targetPrice": { "type": "number" },
+        "enabled": { "type": "boolean" },
+        "triggered": { "type": "boolean" },
+        "triggeredAtMs": { "type": "integer" },
+        "note": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "symbol", "direction", "targetPrice", "enabled", "triggered", "triggeredAtMs", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserWorkspace" },
+      "description": "Authenticated user workspace, virtual balance, and risk configuration."
+    },
+    "/users/{userId}/bookmarks/{bookmarkId}": {
+      "schema": { "$ref": "#/entities/BrowserBookmark" },
+      "description": "User browser bookmarks."
+    },
+    "/users/{userId}/browserHistory/{historyId}": {
+      "schema": { "$ref": "#/entities/BrowserHistoryEntry" },
+      "description": "User browser navigation metadata history."
+    },
+    "/users/{userId}/analyses/{analysisId}": {
+      "schema": { "$ref": "#/entities/AiAnalysisRecord" },
+      "description": "AI market research records."
+    },
+    "/users/{userId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/SimulatedOrder" },
+      "description": "Paper trading simulated orders and positions."
+    },
+    "/users/{userId}/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/LedgerTransaction" },
+      "description": "Immutable virtual portfolio ledger transactions."
+    },
+    "/users/{userId}/strategies/{strategyId}": {
+      "schema": { "$ref": "#/entities/StrategyConfig" },
+      "description": "Strategy configurations and backtest summaries."
+    },
+    "/users/{userId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable security, risk, and engine audit logs."
+    },
+    "/users/{userId}/sportsConfig/{configId}": {
+      "schema": { "$ref": "#/entities/SportsConfig" },
+      "description": "Authorized sports/odds provider selections and virtual bankroll limits."
+    },
+    "/users/{userId}/sportsPredictions/{predictionId}": {
+      "schema": { "$ref": "#/entities/SportsPrediction" },
+      "description": "Saved AI sports predictions with uncertainty and value-odds comparison."
+    },
+    "/users/{userId}/virtualBets/{betId}": {
+      "schema": { "$ref": "#/entities/VirtualBet" },
+      "description": "Simulated paper sports bets with terminal state locking."
+    },
+    "/users/{userId}/priceAlerts/{alertId}": {
+      "schema": { "$ref": "#/entities/PriceAlert" },
+      "description": "User market price alerts triggered by live monitoring."
+    }
+  }
+}

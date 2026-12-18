@@ -1,0 +1,533 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidBoundedStringList(arr, maxItems) {
+      return arr is list && arr.size() <= maxItems && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 200));
+    }
+
+    function isValidWorkspace(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 120)) &&
+        data.startingBalanceUsd is number && data.startingBalanceUsd >= 100.0 && data.startingBalanceUsd <= 10000000.0 &&
+        data.virtualBalanceUsd is number && data.virtualBalanceUsd >= 0.0 && data.virtualBalanceUsd <= 100000000.0 &&
+        data.realizedPnlUsd is number &&
+        data.totalFeesUsd is number && data.totalFeesUsd >= 0.0 &&
+        data.emergencyStopActive is bool &&
+        data.paperAutoModeActive is bool &&
+        data.consecutiveLosses is int && data.consecutiveLosses >= 0 && data.consecutiveLosses <= 1000 &&
+        data.timezone is string && data.timezone.size() >= 1 && data.timezone.size() <= 60 &&
+        data.language in ['en', 'bn'] &&
+        data.themeMode in ['DARK', 'SYSTEM'] &&
+        (!('backendBaseUrl' in data) || (data.backendBaseUrl is string && data.backendBaseUrl.size() <= 300)) &&
+        data.aiProviderLabel is string && data.aiProviderLabel.size() >= 1 && data.aiProviderLabel.size() <= 80 &&
+        data.marketDataMode in ['LIVE_PUBLIC_API', 'HISTORICAL_DEMO'] &&
+        data.httpsOnlyBrowser is bool &&
+        data.domainPolicyMode in ['ALLOW_ALL_HTTPS', 'ALLOWLIST_ONLY'] &&
+        isValidBoundedStringList(data.allowedDomains, 50) &&
+        isValidBoundedStringList(data.blockedDomains, 50) &&
+        (!('watchlistSymbols' in data) || isValidBoundedStringList(data.watchlistSymbols, 20)) &&
+        data.maxDailyLossUsd is number && data.maxDailyLossUsd >= 10.0 && data.maxDailyLossUsd <= 1000000.0 &&
+        data.maxPositionSizeUsd is number && data.maxPositionSizeUsd >= 10.0 && data.maxPositionSizeUsd <= 1000000.0 &&
+        data.maxOpenPositions is int && data.maxOpenPositions >= 1 && data.maxOpenPositions <= 50 &&
+        data.maxPortfolioExposurePct is number && data.maxPortfolioExposurePct >= 1.0 && data.maxPortfolioExposurePct <= 100.0 &&
+        data.maxConsecutiveLosses is int && data.maxConsecutiveLosses >= 1 && data.maxConsecutiveLosses <= 20 &&
+        data.requireStopLoss is bool;
+    }
+
+    function isValidBookmark(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.url is string && data.url.size() >= 8 && data.url.size() <= 500 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 40;
+    }
+
+    function isValidHistoryEntry(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.url is string && data.url.size() >= 8 && data.url.size() <= 500 &&
+        data.host is string && data.host.size() >= 1 && data.host.size() <= 120 &&
+        data.visitedAtMs is int && data.visitedAtMs > 0;
+    }
+
+    function isValidAnalysis(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 20 &&
+        data.timeframe is string && data.timeframe.size() >= 1 && data.timeframe.size() <= 10 &&
+        data.trend is string && data.trend.size() >= 1 && data.trend.size() <= 40 &&
+        data.bias in ['BULLISH', 'BEARISH', 'NEUTRAL'] &&
+        data.confidenceScore is int && data.confidenceScore >= 0 && data.confidenceScore <= 100 &&
+        data.volatility is string && data.volatility.size() >= 1 && data.volatility.size() <= 30 &&
+        data.indicatorSummary is string && data.indicatorSummary.size() >= 1 && data.indicatorSummary.size() <= 1500 &&
+        isValidBoundedStringList(data.supportLevels, 10) &&
+        isValidBoundedStringList(data.resistanceLevels, 10) &&
+        isValidBoundedStringList(data.scenarios, 10) &&
+        isValidBoundedStringList(data.riskWarnings, 10) &&
+        data.calibrationNote is string && data.calibrationNote.size() >= 1 && data.calibrationNote.size() <= 500 &&
+        data.dataSource is string && data.dataSource.size() >= 1 && data.dataSource.size() <= 100 &&
+        data.provider is string && data.provider.size() >= 1 && data.provider.size() <= 80;
+    }
+
+    function isValidOrder(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 20 &&
+        data.category in ['FOREX', 'CRYPTO'] &&
+        data.side in ['BUY', 'SELL'] &&
+        data.orderType in ['MARKET', 'LIMIT'] &&
+        data.status in ['OPEN', 'CLOSED', 'CANCELLED', 'REJECTED'] &&
+        data.quantity is number && data.quantity > 0.0 &&
+        data.notionalUsd is number && data.notionalUsd > 0.0 &&
+        data.entryPrice is number && data.entryPrice > 0.0 &&
+        data.exitPrice is number && data.exitPrice >= 0.0 &&
+        data.stopLossPrice is number && data.stopLossPrice > 0.0 &&
+        data.takeProfitPrice is number && data.takeProfitPrice > 0.0 &&
+        data.feeUsd is number && data.feeUsd >= 0.0 &&
+        data.spreadBps is number && data.spreadBps >= 0.0 &&
+        data.slippageBps is number && data.slippageBps >= 0.0 &&
+        data.realizedPnlUsd is number &&
+        data.strategyName is string && data.strategyName.size() >= 1 && data.strategyName.size() <= 60 &&
+        data.analysisId is string && data.analysisId.size() <= 128 &&
+        data.idempotencyKey is string && data.idempotencyKey.size() >= 1 && data.idempotencyKey.size() <= 128 &&
+        data.notes is string && data.notes.size() <= 300 &&
+        data.executedAtMs is int && data.executedAtMs > 0 &&
+        data.closedAtMs is int && data.closedAtMs >= 0;
+    }
+
+    function isValidTransaction(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.txType in [
+          'VIRTUAL_DEPOSIT', 'ORDER_OPEN', 'ORDER_CLOSE', 'FEE',
+          'SPORTS_BET_OPEN', 'SPORTS_BET_WIN', 'SPORTS_BET_LOSS', 'SPORTS_BET_VOID'
+        ] &&
+        data.amountUsd is number &&
+        data.balanceAfterUsd is number && data.balanceAfterUsd >= 0.0 &&
+        data.referenceId is string && data.referenceId.size() <= 128 &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 240;
+    }
+
+    function isValidStrategy(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        data.strategyType in ['TREND_FOLLOWING', 'MEAN_REVERSION', 'BREAKOUT'] &&
+        data.enabled is bool &&
+        data.fastPeriod is int && data.fastPeriod >= 2 && data.fastPeriod <= 100 &&
+        data.slowPeriod is int && data.slowPeriod >= 5 && data.slowPeriod <= 300 &&
+        data.rsiPeriod is int && data.rsiPeriod >= 2 && data.rsiPeriod <= 50 &&
+        data.rsiOversold is number && data.rsiOversold >= 5.0 && data.rsiOversold <= 45.0 &&
+        data.rsiOverbought is number && data.rsiOverbought >= 55.0 && data.rsiOverbought <= 95.0 &&
+        data.stopLossAtrMult is number && data.stopLossAtrMult >= 0.5 && data.stopLossAtrMult <= 10.0 &&
+        data.takeProfitAtrMult is number && data.takeProfitAtrMult >= 0.5 && data.takeProfitAtrMult <= 20.0 &&
+        data.lastBacktestWinRate is number && data.lastBacktestWinRate >= 0.0 && data.lastBacktestWinRate <= 100.0 &&
+        data.lastBacktestNetPnl is number &&
+        data.lastBacktestMaxDrawdown is number && data.lastBacktestMaxDrawdown >= 0.0 &&
+        data.lastBacktestTrades is int && data.lastBacktestTrades >= 0;
+    }
+
+    function isValidAuditLog(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.eventType is string && data.eventType.size() >= 1 && data.eventType.size() <= 60 &&
+        data.severity in ['INFO', 'WARNING', 'CRITICAL'] &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 500;
+    }
+
+    function isValidSportsConfig(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        isValidBoundedStringList(data.selectedProviders, 10) &&
+        isValidBoundedStringList(data.preferredSports, 10) &&
+        data.maxBetStakeUsd is number && data.maxBetStakeUsd >= 1.0 && data.maxBetStakeUsd <= 100000.0 &&
+        data.maxOpenVirtualBets is int && data.maxOpenVirtualBets >= 1 && data.maxOpenVirtualBets <= 50 &&
+        data.maxSportsDailyLossUsd is number && data.maxSportsDailyLossUsd >= 10.0 && data.maxSportsDailyLossUsd <= 100000.0 &&
+        data.liveAutoRefresh is bool;
+    }
+
+    function isValidSportsPrediction(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.matchId is string && data.matchId.size() >= 1 && data.matchId.size() <= 128 &&
+        data.matchTitle is string && data.matchTitle.size() >= 1 && data.matchTitle.size() <= 160 &&
+        data.sport in ['FOOTBALL', 'CRICKET', 'TENNIS', 'BASKETBALL', 'OTHER'] &&
+        data.league is string && data.league.size() >= 1 && data.league.size() <= 100 &&
+        data.predictedOutcome is string && data.predictedOutcome.size() >= 1 && data.predictedOutcome.size() <= 80 &&
+        data.homeProbPct is number && data.homeProbPct >= 0.0 && data.homeProbPct < 90.0 &&
+        data.drawProbPct is number && data.drawProbPct >= 0.0 && data.drawProbPct < 90.0 &&
+        data.awayProbPct is number && data.awayProbPct >= 0.0 && data.awayProbPct < 90.0 &&
+        data.modelConfidencePct is int && data.modelConfidencePct >= 0 && data.modelConfidencePct < 90 &&
+        data.uncertaintyPct is number && data.uncertaintyPct >= 0.0 && data.uncertaintyPct <= 100.0 &&
+        data.sufficiencyStatus in ['SUFFICIENT', 'INSUFFICIENT_DATA'] &&
+        data.valueSummary is string && data.valueSummary.size() >= 1 && data.valueSummary.size() <= 400 &&
+        isValidBoundedStringList(data.reasoning, 10) &&
+        data.uncertaintyNote is string && data.uncertaintyNote.size() >= 1 && data.uncertaintyNote.size() <= 300 &&
+        data.oddsProvider is string && data.oddsProvider.size() >= 1 && data.oddsProvider.size() <= 80 &&
+        data.dataSource is string && data.dataSource.size() >= 1 && data.dataSource.size() <= 100 &&
+        data.providerUsed is string && data.providerUsed.size() >= 1 && data.providerUsed.size() <= 80;
+    }
+
+    function isValidVirtualBet(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.matchId is string && data.matchId.size() >= 1 && data.matchId.size() <= 128 &&
+        data.matchTitle is string && data.matchTitle.size() >= 1 && data.matchTitle.size() <= 160 &&
+        data.sport in ['FOOTBALL', 'CRICKET', 'TENNIS', 'BASKETBALL', 'OTHER'] &&
+        data.market is string && data.market.size() >= 1 && data.market.size() <= 60 &&
+        data.selectedOutcome is string && data.selectedOutcome.size() >= 1 && data.selectedOutcome.size() <= 80 &&
+        data.oddsProvider is string && data.oddsProvider.size() >= 1 && data.oddsProvider.size() <= 80 &&
+        data.oddsDecimal is number && data.oddsDecimal > 1.0 && data.oddsDecimal <= 1000.0 &&
+        data.stakeUsd is number && data.stakeUsd > 0.0 && data.stakeUsd <= 100000.0 &&
+        data.potentialReturnUsd is number && data.potentialReturnUsd > 0.0 &&
+        data.predictedProbPct is number && data.predictedProbPct >= 0.0 && data.predictedProbPct < 90.0 &&
+        data.status in ['OPEN', 'WON', 'LOST', 'VOID'] &&
+        data.settledPnlUsd is number &&
+        data.predictionId is string && data.predictionId.size() <= 128 &&
+        data.idempotencyKey is string && data.idempotencyKey.size() >= 1 && data.idempotencyKey.size() <= 128 &&
+        data.notes is string && data.notes.size() <= 300 &&
+        data.placedAtMs is int && data.placedAtMs > 0 &&
+        data.settledAtMs is int && data.settledAtMs >= 0;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) && isValidId(userId) &&
+        incoming().keys().hasAll([
+          'userId', 'displayName', 'startingBalanceUsd', 'virtualBalanceUsd',
+          'realizedPnlUsd', 'totalFeesUsd', 'emergencyStopActive', 'paperAutoModeActive',
+          'consecutiveLosses', 'timezone', 'language', 'themeMode', 'aiProviderLabel',
+          'marketDataMode', 'httpsOnlyBrowser', 'domainPolicyMode', 'allowedDomains',
+          'blockedDomains', 'maxDailyLossUsd', 'maxPositionSizeUsd', 'maxOpenPositions',
+          'maxPortfolioExposurePct', 'maxConsecutiveLosses', 'requireStopLoss',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'displayName', 'email', 'startingBalanceUsd', 'virtualBalanceUsd',
+          'realizedPnlUsd', 'totalFeesUsd', 'emergencyStopActive', 'paperAutoModeActive',
+          'consecutiveLosses', 'timezone', 'language', 'themeMode', 'backendBaseUrl',
+          'aiProviderLabel', 'marketDataMode', 'httpsOnlyBrowser', 'domainPolicyMode',
+          'allowedDomains', 'blockedDomains', 'watchlistSymbols', 'maxDailyLossUsd', 'maxPositionSizeUsd',
+          'maxOpenPositions', 'maxPortfolioExposurePct', 'maxConsecutiveLosses',
+          'requireStopLoss', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt) &&
+        isValidWorkspace(incoming(), userId);
+
+      allow update: if isOwner(userId) && isValidId(userId) &&
+        isValidWorkspace(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'email', 'startingBalanceUsd', 'virtualBalanceUsd',
+          'realizedPnlUsd', 'totalFeesUsd', 'emergencyStopActive', 'paperAutoModeActive',
+          'consecutiveLosses', 'timezone', 'language', 'themeMode', 'backendBaseUrl',
+          'aiProviderLabel', 'marketDataMode', 'httpsOnlyBrowser', 'domainPolicyMode',
+          'allowedDomains', 'blockedDomains', 'watchlistSymbols', 'maxDailyLossUsd', 'maxPositionSizeUsd',
+          'maxOpenPositions', 'maxPortfolioExposurePct', 'maxConsecutiveLosses',
+          'requireStopLoss', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+
+      match /bookmarks/{bookmarkId} {
+        allow get: if isOwner(userId) && isValidId(bookmarkId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(bookmarkId) &&
+          incoming().keys().hasAll(['userId', 'title', 'url', 'category', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'title', 'url', 'category', 'createdAt', 'updatedAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          isValidBookmark(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(bookmarkId) &&
+          isValidBookmark(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'url', 'category', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(bookmarkId);
+      }
+
+      match /browserHistory/{historyId} {
+        allow get: if isOwner(userId) && isValidId(historyId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(historyId) &&
+          incoming().keys().hasAll(['userId', 'title', 'url', 'host', 'visitedAtMs', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'title', 'url', 'host', 'visitedAtMs', 'createdAt', 'updatedAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          isValidHistoryEntry(incoming(), userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(historyId);
+      }
+
+      match /analyses/{analysisId} {
+        allow get: if isOwner(userId) && isValidId(analysisId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(analysisId) &&
+          incoming().keys().hasAll([
+            'userId', 'symbol', 'timeframe', 'trend', 'bias', 'confidenceScore',
+            'volatility', 'indicatorSummary', 'supportLevels', 'resistanceLevels',
+            'scenarios', 'riskWarnings', 'calibrationNote', 'dataSource', 'provider',
+            'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'symbol', 'timeframe', 'trend', 'bias', 'confidenceScore',
+            'volatility', 'indicatorSummary', 'supportLevels', 'resistanceLevels',
+            'scenarios', 'riskWarnings', 'calibrationNote', 'dataSource', 'provider',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          isValidAnalysis(incoming(), userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(analysisId);
+      }
+
+      match /orders/{orderId} {
+        allow get: if isOwner(userId) && isValidId(orderId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(orderId) &&
+          incoming().keys().hasAll([
+            'userId', 'symbol', 'category', 'side', 'orderType', 'status',
+            'quantity', 'notionalUsd', 'entryPrice', 'exitPrice', 'stopLossPrice',
+            'takeProfitPrice', 'feeUsd', 'spreadBps', 'slippageBps', 'realizedPnlUsd',
+            'strategyName', 'analysisId', 'idempotencyKey', 'notes', 'executedAtMs',
+            'closedAtMs', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'symbol', 'category', 'side', 'orderType', 'status',
+            'quantity', 'notionalUsd', 'entryPrice', 'exitPrice', 'stopLossPrice',
+            'takeProfitPrice', 'feeUsd', 'spreadBps', 'slippageBps', 'realizedPnlUsd',
+            'strategyName', 'analysisId', 'idempotencyKey', 'notes', 'executedAtMs',
+            'closedAtMs', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          isValidOrder(incoming(), userId);
+        // Terminal state locking: only OPEN orders can be updated (to close or cancel)
+        allow update: if isOwner(userId) && isValidId(orderId) &&
+          isValidOrder(incoming(), userId) &&
+          existing().status == 'OPEN' &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().idempotencyKey == existing().idempotencyKey &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'exitPrice', 'feeUsd', 'realizedPnlUsd', 'notes', 'closedAtMs', 'updatedAt'
+          ]);
+        allow delete: if false;
+      }
+
+      match /transactions/{txId} {
+        allow get: if isOwner(userId) && isValidId(txId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(txId) &&
+          incoming().keys().hasAll([
+            'userId', 'txType', 'amountUsd', 'balanceAfterUsd', 'referenceId', 'description', 'createdAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'txType', 'amountUsd', 'balanceAfterUsd', 'referenceId', 'description', 'createdAt'
+          ]) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTransaction(incoming(), userId);
+        // Immutable ledger
+        allow update, delete: if false;
+      }
+
+      match /strategies/{strategyId} {
+        allow get: if isOwner(userId) && isValidId(strategyId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(strategyId) &&
+          incoming().keys().hasAll([
+            'userId', 'name', 'strategyType', 'enabled', 'fastPeriod', 'slowPeriod',
+            'rsiPeriod', 'rsiOversold', 'rsiOverbought', 'stopLossAtrMult', 'takeProfitAtrMult',
+            'lastBacktestWinRate', 'lastBacktestNetPnl', 'lastBacktestMaxDrawdown',
+            'lastBacktestTrades', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'name', 'strategyType', 'enabled', 'fastPeriod', 'slowPeriod',
+            'rsiPeriod', 'rsiOversold', 'rsiOverbought', 'stopLossAtrMult', 'takeProfitAtrMult',
+            'lastBacktestWinRate', 'lastBacktestNetPnl', 'lastBacktestMaxDrawdown',
+            'lastBacktestTrades', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          isValidStrategy(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(strategyId) &&
+          isValidStrategy(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'enabled', 'fastPeriod', 'slowPeriod', 'rsiPeriod', 'rsiOversold',
+            'rsiOverbought', 'stopLossAtrMult', 'takeProfitAtrMult',
+            'lastBacktestWinRate', 'lastBacktestNetPnl', 'lastBacktestMaxDrawdown',
+            'lastBacktestTrades', 'updatedAt'
+          ]);
+        allow delete: if false;
+      }
+
+      match /auditLogs/{logId} {
+        allow get: if isOwner(userId) && isValidId(logId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(logId) &&
+          incoming().keys().hasAll(['userId', 'eventType', 'severity', 'message', 'createdAt']) &&
+          incoming().keys().hasOnly(['userId', 'eventType', 'severity', 'message', 'createdAt']) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidAuditLog(incoming(), userId);
+        // Immutable audit trail
+        allow update, delete: if false;
+      }
+
+      match /sportsConfig/{configId} {
+        allow get: if isOwner(userId) && isValidId(configId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(configId) &&
+          incoming().keys().hasAll([
+            'userId', 'selectedProviders', 'preferredSports', 'maxBetStakeUsd',
+            'maxOpenVirtualBets', 'maxSportsDailyLossUsd', 'liveAutoRefresh',
+            'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'selectedProviders', 'preferredSports', 'maxBetStakeUsd',
+            'maxOpenVirtualBets', 'maxSportsDailyLossUsd', 'liveAutoRefresh',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          isValidSportsConfig(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(configId) &&
+          isValidSportsConfig(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'selectedProviders', 'preferredSports', 'maxBetStakeUsd',
+            'maxOpenVirtualBets', 'maxSportsDailyLossUsd', 'liveAutoRefresh', 'updatedAt'
+          ]);
+        allow delete: if false;
+      }
+
+      match /sportsPredictions/{predictionId} {
+        allow get: if isOwner(userId) && isValidId(predictionId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(predictionId) &&
+          incoming().keys().hasAll([
+            'userId', 'matchId', 'matchTitle', 'sport', 'league', 'predictedOutcome',
+            'homeProbPct', 'drawProbPct', 'awayProbPct', 'modelConfidencePct',
+            'uncertaintyPct', 'sufficiencyStatus', 'valueSummary', 'reasoning',
+            'uncertaintyNote', 'oddsProvider', 'dataSource', 'providerUsed',
+            'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'matchId', 'matchTitle', 'sport', 'league', 'predictedOutcome',
+            'homeProbPct', 'drawProbPct', 'awayProbPct', 'modelConfidencePct',
+            'uncertaintyPct', 'sufficiencyStatus', 'valueSummary', 'reasoning',
+            'uncertaintyNote', 'oddsProvider', 'dataSource', 'providerUsed',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          isValidSportsPrediction(incoming(), userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(predictionId);
+      }
+
+      match /virtualBets/{betId} {
+        allow get: if isOwner(userId) && isValidId(betId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(betId) &&
+          incoming().keys().hasAll([
+            'userId', 'matchId', 'matchTitle', 'sport', 'market', 'selectedOutcome',
+            'oddsProvider', 'oddsDecimal', 'stakeUsd', 'potentialReturnUsd',
+            'predictedProbPct', 'status', 'settledPnlUsd', 'predictionId',
+            'idempotencyKey', 'notes', 'placedAtMs', 'settledAtMs',
+            'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'matchId', 'matchTitle', 'sport', 'market', 'selectedOutcome',
+            'oddsProvider', 'oddsDecimal', 'stakeUsd', 'potentialReturnUsd',
+            'predictedProbPct', 'status', 'settledPnlUsd', 'predictionId',
+            'idempotencyKey', 'notes', 'placedAtMs', 'settledAtMs',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          isValidVirtualBet(incoming(), userId);
+        // Terminal state locking: only OPEN virtual bets can settle
+        allow update: if isOwner(userId) && isValidId(betId) &&
+          isValidVirtualBet(incoming(), userId) &&
+          existing().status == 'OPEN' &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().idempotencyKey == existing().idempotencyKey &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'settledPnlUsd', 'notes', 'settledAtMs', 'updatedAt'
+          ]);
+        allow delete: if false;
+      }
+
+      function isValidPriceAlert(data, userId) {
+        return data.userId is string && data.userId == userId &&
+          data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 20 &&
+          data.direction in ['ABOVE', 'BELOW'] &&
+          data.targetPrice is number && data.targetPrice > 0.0 &&
+          data.enabled is bool &&
+          data.triggered is bool &&
+          data.triggeredAtMs is int && data.triggeredAtMs >= 0 &&
+          data.note is string && data.note.size() <= 200;
+      }
+
+      match /priceAlerts/{alertId} {
+        allow get: if isOwner(userId) && isValidId(alertId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(alertId) &&
+          incoming().keys().hasAll([
+            'userId', 'symbol', 'direction', 'targetPrice', 'enabled', 'triggered', 'triggeredAtMs', 'note', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'symbol', 'direction', 'targetPrice', 'enabled', 'triggered', 'triggeredAtMs', 'note', 'createdAt', 'updatedAt'
+          ]) &&
+          isValidTimestamp(incoming().createdAt) &&
+          isValidTimestamp(incoming().updatedAt) &&
+          isValidPriceAlert(incoming(), userId);
+        allow update: if isOwner(userId) && isValidId(alertId) &&
+          isValidPriceAlert(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'enabled', 'triggered', 'triggeredAtMs', 'note', 'targetPrice', 'direction', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(alertId);
+      }
+    }
+  }
+}

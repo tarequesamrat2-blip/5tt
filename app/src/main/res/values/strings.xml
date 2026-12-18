@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">Nexus AI</string>
+    <string name="tagline">One Browser. One AI. One Control Center.</string>
+    <string name="simulation_notice">Market research &amp; virtual paper trading only. No real-money execution.</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_browser">Browser</string>
+    <string name="nav_ai_engine">AI Engine</string>
+    <string name="nav_sports">Sports</string>
+    <string name="nav_history">History</string>
+    <string name="nav_settings">Settings</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="virtual_usd_badge">VIRTUAL USD</string>
+    <string name="emergency_stop">EMERGENCY STOP</string>
+</resources>

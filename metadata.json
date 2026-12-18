@@ -1,0 +1,6 @@
+{
+  "name": "Nexus AI",
+  "description": "Smart trading browser, AI market research, technical analysis, strategy backtesting, and automated paper trading terminal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
