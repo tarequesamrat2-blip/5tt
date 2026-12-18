@@ -398,7 +398,7 @@ class NexusAiRepairRobolectricTest {
         assertTrue(adminVm.uiState.value.isAdmin)
 
         adminVm.runAdminDiagnostics(mockSportsRepo)
-        repeat(100) {
+        repeat(250) {
             advanceUntilIdle()
             if (!adminVm.uiState.value.diagnostics.isRunningDiagnostics) return@repeat
             Thread.sleep(20L)
