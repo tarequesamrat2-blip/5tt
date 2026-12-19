@@ -96,7 +96,9 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Prepare Debug Keystore & Gradle Wrapper
+      - name: Prepare Debug Keystore, Google Services & Gradle Wrapper
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           chmod +x gradlew
           if [ -s debug.keystore.base64 ]; then
@@ -107,29 +109,73 @@ jobs:
               -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
               -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
+          if [ ! -s app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON secret."
+          elif [ -s app/google-services.json ]; then
+            echo "Using repository app/google-services.json."
+          else
+            echo "::warning::app/google-services.json is absent. APK will compile, but Google Sign-In/Firebase require app/google-services.json or the GOOGLE_SERVICES_JSON secret."
+          fi
 
       - name: Build Debug APK
+        shell: bash
         run: |
+          mkdir -p build-logs
+          set -o pipefail
           ./gradlew :app:assembleDebug \
             --no-daemon \
             --stacktrace \
             -Dorg.gradle.workers.max=2 \
-            "-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
+            "-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            2>&1 | tee build-logs/assembleDebug.log || {
+              EXIT_CODE=$?
+              {
+                echo "### Android Debug APK Build Failure Summary"
+                echo '```text'
+                grep -nE "^> Task .* FAILED$" build-logs/assembleDebug.log | head -n 10 || true
+                echo "---"
+                awk '/FAILURE: Build failed/{flag=1} /\* Try:/{if(flag) exit} flag{print}' build-logs/assembleDebug.log | head -n 60 || true
+                echo "---"
+                grep -n -A 8 -m 3 "^Caused by:" build-logs/assembleDebug.log || true
+                echo '```'
+              } | tee -a "$GITHUB_STEP_SUMMARY"
+              exit "$EXIT_CODE"
+            }
 
       - name: Run Android Unit & Robolectric Tests
+        shell: bash
         run: |
+          mkdir -p build-logs
+          set -o pipefail
           ./gradlew :app:testDebugUnitTest \
             --no-daemon \
             --stacktrace \
             -Dorg.gradle.workers.max=2 \
-            "-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
+            "-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            2>&1 | tee build-logs/testDebugUnitTest.log || {
+              EXIT_CODE=$?
+              {
+                echo "### Android Unit Test Failure Summary"
+                echo '```text'
+                grep -nE "^> Task .* FAILED$|FAILED$" build-logs/testDebugUnitTest.log | head -n 20 || true
+                echo "---"
+                awk '/FAILURE: Build failed/{flag=1} /\* Try:/{if(flag) exit} flag{print}' build-logs/testDebugUnitTest.log | head -n 60 || true
+                echo "---"
+                grep -n -A 8 -m 3 "^Caused by:" build-logs/testDebugUnitTest.log || true
+                echo '```'
+              } | tee -a "$GITHUB_STEP_SUMMARY"
+              exit "$EXIT_CODE"
+            }
 
-      - name: Upload Test Report on Failure
+      - name: Upload Build Logs & Test Report on Failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: nexus-ai-android-test-report
-          path: app/build/reports/tests/testDebugUnitTest/
+          name: nexus-ai-android-build-logs
+          path: |
+            build-logs/
+            app/build/reports/tests/testDebugUnitTest/
           if-no-files-found: ignore
           retention-days: 14
 

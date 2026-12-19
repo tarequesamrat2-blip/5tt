@@ -23,6 +23,7 @@ backend/.env
 .build-outputs/
 app/release/
 dist/
+build-logs/
 *.jks
 __pycache__/
 .pytest_cache/
