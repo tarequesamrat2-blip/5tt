@@ -96,39 +96,136 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Prepare Debug Keystore, Google Services & Gradle Wrapper
+      - name: Prepare Persistent Signing Keystore, Google Services & Gradle Wrapper
         env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           set +x
           chmod +x gradlew
-          if [ -s debug.keystore.base64 ]; then
-            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
+
+          # Never generate a random debug keystore in CI. A random keystore changes
+          # the APK SHA-1 on every build and breaks Google Sign-In with [16] Account reauth failed.
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            MISSING_SIGNING=""
+            [ -z "$ANDROID_KEYSTORE_PASSWORD" ] && MISSING_SIGNING="$MISSING_SIGNING ANDROID_KEYSTORE_PASSWORD"
+            [ -z "$ANDROID_KEY_ALIAS" ] && MISSING_SIGNING="$MISSING_SIGNING ANDROID_KEY_ALIAS"
+            [ -z "$ANDROID_KEY_PASSWORD" ] && MISSING_SIGNING="$MISSING_SIGNING ANDROID_KEY_PASSWORD"
+            if [ -n "$MISSING_SIGNING" ]; then
+              echo "::error::ANDROID_KEYSTORE_BASE64 is set, but required signing secret(s) are missing:$MISSING_SIGNING"
+              exit 1
+            fi
+
+            CI_KS="$RUNNER_TEMP/ci-signing.keystore"
+            CI_INIT="$RUNNER_TEMP/ci-signing.gradle"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$CI_KS" || {
+              rm -f "$CI_KS"
+              echo "::error::Failed to base64-decode ANDROID_KEYSTORE_BASE64. Re-encode your keystore with no line wraps."
+              exit 1
+            }
+            chmod 600 "$CI_KS"
+            if [ ! -s "$CI_KS" ]; then
+              rm -f "$CI_KS"
+              echo "::error::Decoded ANDROID_KEYSTORE_BASE64 is empty."
+              exit 1
+            fi
+
+            # Verify keystore readability, alias, and password without echoing any secrets.
+            KS_INFO="$(keytool -list -v \
+              -keystore "$CI_KS" \
+              -storepass:env ANDROID_KEYSTORE_PASSWORD \
+              -alias "$ANDROID_KEY_ALIAS" 2>&1)" || {
+                echo "::error::Unable to open ANDROID_KEYSTORE_BASE64 with the provided ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS. Verify the alias and password (for PKCS12 keystores, store and key passwords must match)."
+                rm -f "$CI_KS"
+                exit 1
+              }
+            EXPECTED_SHA1_COLON="$(printf '%s\n' "$KS_INFO" | awk '/SHA1:/{print toupper($2); exit}')"
+            if [ -z "$EXPECTED_SHA1_COLON" ]; then
+              echo "::error::Could not read public SHA-1 fingerprint from ANDROID_KEYSTORE_BASE64."
+              rm -f "$CI_KS"
+              exit 1
+            fi
+
+            # Override debugConfig only inside this ephemeral CI run (leaves app/build.gradle.kts untouched).
+            # Passwords are read from environment variables dynamically and never written to disk.
+            cat > "$CI_INIT" <<'GRADLE'
+          allprojects { project ->
+            project.plugins.withId("com.android.application") {
+              project.extensions.getByName("androidComponents").finalizeDsl { ext ->
+                def ksPath = System.getenv("CI_KEYSTORE_PATH")
+                def ksPass = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                def ksAlias = System.getenv("ANDROID_KEY_ALIAS")
+                def keyPass = System.getenv("ANDROID_KEY_PASSWORD")
+                if (ksPath && ksPass && ksAlias && keyPass) {
+                  def cfg = ext.signingConfigs.findByName("debugConfig")
+                  if (cfg == null) {
+                    throw new GradleException("Expected signingConfig 'debugConfig' was not found.")
+                  }
+                  cfg.storeFile = project.file(ksPath)
+                  cfg.storePassword = ksPass
+                  cfg.keyAlias = ksAlias
+                  cfg.keyPassword = keyPass
+                  println("CI persistent signing configured for debugConfig (secrets redacted).")
+                }
+              }
+            }
+          }
+          GRADLE
+
+            echo "CI_SIGNING_SOURCE=github_secrets" >> "$GITHUB_ENV"
+            echo "CI_KEYSTORE_PATH=$CI_KS" >> "$GITHUB_ENV"
+            echo "CI_INIT_SCRIPT=$CI_INIT" >> "$GITHUB_ENV"
+            echo "EXPECTED_SIGNING_SHA1=$EXPECTED_SHA1_COLON" >> "$GITHUB_ENV"
+            echo "Using persistent signing keystore from GitHub Secrets. Expected public SHA-1: $EXPECTED_SHA1_COLON"
+          elif [ -s debug.keystore.base64 ]; then
+            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore || {
+              rm -f debug.keystore
+              echo "::error::Failed to base64-decode repository debug.keystore.base64."
+              exit 1
+            }
+            chmod 600 debug.keystore
+            KS_INFO="$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey 2>&1)" || {
+              rm -f debug.keystore
+              echo "::error::Repository debug.keystore.base64 could not be opened with alias androiddebugkey / password android."
+              exit 1
+            }
+            EXPECTED_SHA1_COLON="$(printf '%s\n' "$KS_INFO" | awk '/SHA1:/{print toupper($2); exit}')"
+            if [ -z "$EXPECTED_SHA1_COLON" ]; then
+              rm -f debug.keystore
+              echo "::error::Could not read public SHA-1 fingerprint from repository debug.keystore.base64."
+              exit 1
+            fi
+            echo "CI_SIGNING_SOURCE=repo_debug_keystore_base64" >> "$GITHUB_ENV"
+            echo "EXPECTED_SIGNING_SHA1=$EXPECTED_SHA1_COLON" >> "$GITHUB_ENV"
+            echo "Using persistent signing keystore from repository debug.keystore.base64. Expected public SHA-1: $EXPECTED_SHA1_COLON"
+          else
+            echo "::error::No persistent Android signing keystore found! Random debug keystore generation has been disabled to prevent changing SHA-1 fingerprints and Google Sign-In [16] Account reauth failed errors. Configure GitHub Actions Secrets: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD (or commit debug.keystore.base64)."
+            exit 1
           fi
-          if [ ! -s debug.keystore ]; then
-            keytool -genkeypair -v -keystore debug.keystore -storepass android \
-              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
-              -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          fi
+
           if [ ! -s app/google-services.json ]; then
             if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
               printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n ' | base64 -d > app/google-services.json
-              echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret (RESTORED_FROM_SECRET=true)."
+              echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret."
               echo "GS_FROM_SECRET=true" >> "$GITHUB_ENV"
             elif [ -n "$GOOGLE_SERVICES_JSON" ]; then
               printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
-              echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON secret (RESTORED_FROM_SECRET=true)."
+              echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON secret."
               echo "GS_FROM_SECRET=true" >> "$GITHUB_ENV"
             else
-              echo "::warning::app/google-services.json is missing and neither GOOGLE_SERVICES_JSON nor GOOGLE_SERVICES_JSON_BASE64 secret is set."
+              echo "::error::app/google-services.json is missing and neither GOOGLE_SERVICES_JSON nor GOOGLE_SERVICES_JSON_BASE64 secret is set."
+              exit 1
             fi
           else
             echo "Using repository app/google-services.json."
           fi
-          if [ -s app/google-services.json ]; then
-            python3 - <<'PY'
-          import json, pathlib, sys
+
+          python3 - <<'PY'
+          import json, os, pathlib, sys
           data = json.loads(pathlib.Path("app/google-services.json").read_text())
           clients = data.get("client") or []
           pkg_match = any(
@@ -142,23 +239,44 @@ jobs:
               for o in (c.get("oauth_client") or [])
           )
           project_id = (data.get("project_info") or {}).get("project_id", "unknown")
-          print(f"Verified google-services.json structure: project_id={project_id}, package_match={pkg_match}, has_web_oauth={has_web_oauth}")
+          expected_sha1 = os.environ.get("EXPECTED_SIGNING_SHA1", "").strip().lower().replace(":", "")
+          registered = sorted({
+              (o.get("android_info") or {}).get("certificate_hash", "").strip().lower().replace(":", "")
+              for c in clients
+              for o in (c.get("oauth_client") or [])
+              if o.get("client_type") == 1 and (o.get("android_info") or {}).get("certificate_hash")
+          })
+          print(f"Verified google-services.json structure: project_id={project_id}, package_match={pkg_match}, has_web_oauth={has_web_oauth}, registered_android_sha1_count={len(registered)}")
           if not pkg_match:
               print("::error::package_name in google-services.json does not match com.aistudio.nexusai.krmzpq", file=sys.stderr)
               sys.exit(1)
+          if not has_web_oauth:
+              print("::error::google-services.json is missing a Web OAuth client (client_type 3), so default_web_client_id cannot be generated.", file=sys.stderr)
+              sys.exit(1)
+          if expected_sha1 and expected_sha1 not in registered:
+              print(f"::warning::Configured keystore SHA-1 ({os.environ.get('EXPECTED_SIGNING_SHA1')}) is not yet listed in app/google-services.json ({registered}). The post-build verification step will fail until Firebase is updated.", file=sys.stderr)
           PY
-          fi
 
       - name: Build Debug APK
         shell: bash
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set +x
           mkdir -p build-logs
           set -o pipefail
-          ./gradlew :app:assembleDebug \
-            --no-daemon \
-            --stacktrace \
-            -Dorg.gradle.workers.max=2 \
-            "-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+          GRADLE_ARGS=(
+            --no-daemon
+            --stacktrace
+            -Dorg.gradle.workers.max=2
+            "-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
+          )
+          if [ -n "${CI_INIT_SCRIPT:-}" ] && [ -s "$CI_INIT_SCRIPT" ]; then
+            GRADLE_ARGS+=(--init-script "$CI_INIT_SCRIPT")
+          fi
+          ./gradlew :app:assembleDebug "${GRADLE_ARGS[@]}" \
             2>&1 | tee build-logs/assembleDebug.log || {
               EXIT_CODE=$?
               {
@@ -177,48 +295,95 @@ jobs:
       - name: Verify Generated Firebase Resources & Signing SHA-1 (No Secrets)
         if: success()
         run: |
+          set -euo pipefail
           GEN_VALUES="$(find app/build/generated/res -path '*processDebugGoogleServices*/values/values.xml' 2>/dev/null | head -n 1 || true)"
-          if [ -n "$GEN_VALUES" ] && [ -s "$GEN_VALUES" ]; then
-            echo "Checking generated resource keys (values redacted):"
-            grep -oE 'name="[^"]+"' "$GEN_VALUES" | sort -u
+          if [ -z "$GEN_VALUES" ] || [ ! -s "$GEN_VALUES" ]; then
+            echo "::error::No processDebugGoogleServices values.xml generated."
+            exit 1
+          fi
+          echo "Checking generated Firebase resource keys (values redacted):"
+          KEYS="$(grep -oE 'name="[^"]+"' "$GEN_VALUES" | sort -u)"
+          echo "$KEYS"
+          HAS_WEB_CLIENT_ID="false"
+          if printf '%s\n' "$KEYS" | grep -qx 'name="default_web_client_id"'; then
+            HAS_WEB_CLIENT_ID="true"
+            echo "Verified default_web_client_id resource key is generated."
           else
-            echo "::warning::No processDebugGoogleServices values.xml generated (google-services.json absent)."
+            echo "::error::default_web_client_id was NOT generated from app/google-services.json! Enable Google Sign-In in Firebase and re-download google-services.json."
+            exit 1
           fi
 
           APKSIGNER="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
-          if [ -n "$APKSIGNER" ] && [ -s app/build/outputs/apk/debug/app-debug.apk ]; then
-            APK_SHA1="$("$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | grep -i 'SHA-1 digest:' | head -n 1 | awk '{print tolower($NF)}')"
-            echo "Built APK public signing SHA-1: ${APK_SHA1}"
-            if [ -s app/google-services.json ] && [ -n "$APK_SHA1" ]; then
-              APK_SHA1="$APK_SHA1" python3 - <<'PY'
+          if [ -z "$APKSIGNER" ] || [ ! -s app/build/outputs/apk/debug/app-debug.apk ]; then
+            echo "::error::apksigner or app-debug.apk not found for signing verification."
+            exit 1
+          fi
+
+          CERT_INFO="$("$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk)"
+          APK_SHA1_HEX="$(printf '%s\n' "$CERT_INFO" | grep -i 'SHA-1 digest:' | head -n 1 | awk '{print tolower($NF)}')"
+          APK_SHA256_HEX="$(printf '%s\n' "$CERT_INFO" | grep -i 'SHA-256 digest:' | head -n 1 | awk '{print tolower($NF)}')"
+          APK_SHA1_COLON="$(printf '%s' "$APK_SHA1_HEX" | sed 's/../&:/g; s/:$//' | tr '[:lower:]' '[:upper:]')"
+          APK_SHA256_COLON="$(printf '%s' "$APK_SHA256_HEX" | sed 's/../&:/g; s/:$//' | tr '[:lower:]' '[:upper:]')"
+
+          echo "================================================================"
+          echo "Final APK public signing SHA-1 (Firebase format): $APK_SHA1_COLON"
+          echo "Final APK public signing SHA-1 (compact hex):     $APK_SHA1_HEX"
+          echo "Final APK public signing SHA-256:                 $APK_SHA256_COLON"
+          echo "Signing source:                                   ${CI_SIGNING_SOURCE:-unknown}"
+          echo "================================================================"
+
+          {
+            echo "### Android APK Signing & Firebase Verification"
+            echo "- **Signing Source:** \`${CI_SIGNING_SOURCE:-unknown}\`"
+            echo "- **APK SHA-1 (Firebase Console):** \`${APK_SHA1_COLON}\`"
+            echo "- **APK SHA-256:** \`${APK_SHA256_COLON}\`"
+            echo "- **default_web_client_id generated:** \`${HAS_WEB_CLIENT_ID}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          APK_SHA1_HEX="$APK_SHA1_HEX" APK_SHA1_COLON="$APK_SHA1_COLON" python3 - <<'PY'
           import json, os, pathlib, sys
-          apk_sha1 = os.environ["APK_SHA1"].strip().lower().replace(":", "")
+          apk_sha1 = os.environ["APK_SHA1_HEX"].strip().lower().replace(":", "")
+          apk_sha1_colon = os.environ["APK_SHA1_COLON"].strip()
+          expected_sha1 = os.environ.get("EXPECTED_SIGNING_SHA1", "").strip().lower().replace(":", "")
+          if expected_sha1 and apk_sha1 != expected_sha1:
+              print(f"::error::Built APK SHA-1 ({apk_sha1_colon}) does NOT match configured persistent keystore SHA-1 ({os.environ.get('EXPECTED_SIGNING_SHA1')})!", file=sys.stderr)
+              sys.exit(1)
+
           data = json.loads(pathlib.Path("app/google-services.json").read_text())
-          registered = {
+          registered = sorted({
               (o.get("android_info") or {}).get("certificate_hash", "").strip().lower().replace(":", "")
               for c in (data.get("client") or [])
               for o in (c.get("oauth_client") or [])
-              if o.get("client_type") == 1
-          }
-          registered.discard("")
+              if o.get("client_type") == 1 and (o.get("android_info") or {}).get("certificate_hash")
+          })
           matched = apk_sha1 in registered
-          print(f"Firebase OAuth SHA-1 registered={sorted(registered)}, apk_sha1_matches={matched}")
+          registered_colon = [":".join(r[i:i+2] for i in range(0, len(r), 2)).upper() for r in registered]
+          print(f"Firebase OAuth SHA-1 registered={registered_colon}, apk_sha1_matches={matched}")
           if not matched:
-              print(f"::warning::Built APK SHA-1 ({apk_sha1}) is NOT registered in app/google-services.json. Google Sign-In will fail with DEVELOPER_ERROR/reauth failed until this SHA-1 is added in Firebase Console!")
+              print(f"::error::Built APK SHA-1 ({apk_sha1_colon}) is NOT registered in app/google-services.json ({registered_colon}). Add {apk_sha1_colon} to Firebase Console -> Project Settings -> com.aistudio.nexusai.krmzpq, download a fresh google-services.json, and update your GOOGLE_SERVICES_JSON secret.", file=sys.stderr)
+              sys.exit(1)
           PY
-            fi
-          fi
 
       - name: Run Android Unit & Robolectric Tests
         shell: bash
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set +x
           mkdir -p build-logs
           set -o pipefail
-          ./gradlew :app:testDebugUnitTest \
-            --no-daemon \
-            --stacktrace \
-            -Dorg.gradle.workers.max=2 \
-            "-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+          GRADLE_ARGS=(
+            --no-daemon
+            --stacktrace
+            -Dorg.gradle.workers.max=2
+            "-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
+          )
+          if [ -n "${CI_INIT_SCRIPT:-}" ] && [ -s "$CI_INIT_SCRIPT" ]; then
+            GRADLE_ARGS+=(--init-script "$CI_INIT_SCRIPT")
+          fi
+          ./gradlew :app:testDebugUnitTest "${GRADLE_ARGS[@]}" \
             2>&1 | tee build-logs/testDebugUnitTest.log || {
               EXIT_CODE=$?
               {
@@ -259,9 +424,21 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Remove Secret-Restored google-services.json
-        if: always() && env.GS_FROM_SECRET == 'true'
-        run: rm -f app/google-services.json
+      - name: Cleanup Ephemeral Secrets & Signing Files
+        if: always()
+        run: |
+          if [ "${GS_FROM_SECRET:-false}" = "true" ]; then
+            rm -f app/google-services.json
+          fi
+          if [ -n "${CI_KEYSTORE_PATH:-}" ]; then
+            rm -f "$CI_KEYSTORE_PATH"
+          fi
+          if [ -n "${CI_INIT_SCRIPT:-}" ]; then
+            rm -f "$CI_INIT_SCRIPT"
+          fi
+          if [ "${CI_SIGNING_SOURCE:-}" = "repo_debug_keystore_base64" ]; then
+            rm -f debug.keystore
+          fi
 
   github-release:
     name: Publish APK to GitHub Release

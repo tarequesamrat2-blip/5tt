@@ -26,6 +26,7 @@ dist/
 build-logs/
 public/assets/aistudio/google-services*.json
 *.jks
+*.keystore
 __pycache__/
 .pytest_cache/
 *.pyc
