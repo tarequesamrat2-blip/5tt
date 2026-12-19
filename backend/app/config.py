@@ -20,6 +20,7 @@ class Settings:
     api_sports_key: str
     admin_email: str
     allow_demo_fallback: bool
+    enforce_app_check: bool
     cors_origins: tuple[str, ...]
 
 
@@ -45,5 +46,6 @@ def get_settings() -> Settings:
         api_sports_key=os.getenv("API_SPORTS_KEY", ""),
         admin_email=os.getenv("ADMIN_EMAIL", "tarequesamrat2@gmail.com"),
         allow_demo_fallback=os.getenv("ALLOW_DEMO_FALLBACK", "false").lower() == "true",
+        enforce_app_check=os.getenv("ENFORCE_APP_CHECK", "false").lower() == "true",
         cors_origins=tuple(o.strip() for o in origins_raw.split(",") if o.strip()),
     )

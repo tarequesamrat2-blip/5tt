@@ -17,8 +17,46 @@ from app.config import Settings
 from app.services.indicators import TechnicalSnapshot
 
 
+from datetime import datetime, timezone
+
+
+_KEY_REDACTION_RE = re.compile(
+    r"(AIza[0-9A-Za-z\-_]{10,}|key=[^&\s]+|Bearer\s+[A-Za-z0-9\-_\.]+)",
+    re.IGNORECASE,
+)
+
+
+def sanitize_ai_error(text: str) -> str:
+    return _KEY_REDACTION_RE.sub("[REDACTED]", text)[:300]
+
+
+def is_auth_error_text(text: str) -> bool:
+    lower = text.lower()
+    if any(k in lower for k in ("app check", "missing gemini_api_key", "invalid api key", "api_key_invalid", "permission_denied", "permission denied", "unauthorized", "forbidden", "service_disabled")):
+        return True
+    return bool(re.search(r"\b(?:401|403)\b", lower))
+
+
 class AiServiceUnavailableError(RuntimeError):
     """Raised when live Gemini AI service cannot be reached or lacks valid credentials."""
+
+    def __init__(self, message: str, is_auth_error: bool | None = None) -> None:
+        safe = sanitize_ai_error(message)
+        super().__init__(safe)
+        self.is_auth_error = is_auth_error_text(safe) if is_auth_error is None else is_auth_error
+
+
+def build_trade_levels(action: str, market_price: float, tech: TechnicalSnapshot) -> tuple[float, float, float]:
+    if market_price <= 0.0 or action not in ("SIMULATE_BUY", "SIMULATE_SELL"):
+        return 0.0, 0.0, 0.0
+    atr = max(float(tech.atr14 or 0.0), market_price * 0.002)
+    if action == "SIMULATE_BUY":
+        sl = round(max(0.0001, market_price - atr * 1.5), 6)
+        tp = round(market_price + atr * 2.5, 6)
+    else:
+        sl = round(market_price + atr * 1.5, 6)
+        tp = round(max(0.0001, market_price - atr * 2.5), 6)
+    return round(market_price, 6), sl, tp
 
 
 @dataclass(frozen=True)
@@ -33,6 +71,13 @@ class AiResearchResult:
     indicator_summary: str
     suggested_action: str
     data_source: str
+    market_price: float = 0.0
+    analysis_timestamp_utc: str = ""
+    reasoning: str = ""
+    confidence_basis: str = ""
+    entry_price: float = 0.0
+    stop_loss: float = 0.0
+    take_profit: float = 0.0
 
 
 class AiProvider(ABC):
@@ -81,6 +126,7 @@ class RuleCalibratedResearchProvider(AiProvider):
             action = "HOLD_WAIT"
             conf = 48
 
+        entry_p, sl, tp = build_trade_levels(action, market_price := float(tech.ema20 or 0.0), tech)
         return AiResearchResult(
             symbol=symbol,
             timeframe=timeframe,
@@ -95,6 +141,13 @@ class RuleCalibratedResearchProvider(AiProvider):
             ),
             suggested_action=action,
             data_source=data_source,
+            market_price=market_price,
+            analysis_timestamp_utc=datetime.now(timezone.utc).isoformat(),
+            reasoning=f"Rule-calibrated {action} from trend={tech.trend_label}, RSI={tech.rsi14}, MACD hist={tech.macd_histogram}.",
+            confidence_basis=f"Multi-indicator alignment (EMA20/EMA50 trend={tech.trend_label}, RSI14={tech.rsi14}, volatility={tech.volatility_label}).",
+            entry_price=entry_p,
+            stop_loss=sl,
+            take_profit=tp,
         )
 
     async def chat(
@@ -159,10 +212,12 @@ class GeminiRestAiProvider(AiProvider):
     async def _generate_content(self, payload: dict) -> str:
         if not self.api_key:
             raise AiServiceUnavailableError(
-                "Gemini AI service is not configured on backend (missing GEMINI_API_KEY)."
+                "Gemini AI service is not configured on backend (missing GEMINI_API_KEY).",
+                is_auth_error=True,
             )
 
         last_error: str = "Unknown AI transport error"
+        saw_auth_error = False
         for model in self.models:
             url = (
                 f"https://generativelanguage.googleapis.com/v1beta/models/"
@@ -180,8 +235,16 @@ class GeminiRestAiProvider(AiProvider):
                     return text
                 last_error = f"{model} returned empty text payload"
             except Exception as exc:
-                last_error = f"{model}: {exc}"
-        raise AiServiceUnavailableError(f"Gemini AI unavailable: {last_error}")
+                safe_exc = sanitize_ai_error(str(exc))
+                if is_auth_error_text(safe_exc):
+                    saw_auth_error = True
+                    last_error = f"{model}: authorization error ({safe_exc})"
+                    break
+                last_error = f"{model}: {safe_exc}"
+        raise AiServiceUnavailableError(
+            f"Gemini AI unavailable: {last_error}",
+            is_auth_error=saw_auth_error,
+        )
 
     @staticmethod
     def _extract_json_object(raw_text: str) -> dict:
@@ -244,6 +307,15 @@ class GeminiRestAiProvider(AiProvider):
         except (TypeError, ValueError):
             conf = 50
 
+        inferred_price = float(tech.ema20 or 0.0)
+        entry_p, sl, tp = build_trade_levels(action, inferred_price, tech)
+        indicator_summary = str(
+            parsed.get(
+                "indicator_summary",
+                f"RSI(14)={tech.rsi14}, EMA20={tech.ema20}, EMA50={tech.ema50}, ATR={tech.atr14}",
+            )
+        )[:1500]
+        reasoning = str(parsed.get("reasoning", "")).strip() or indicator_summary
         return AiResearchResult(
             symbol=symbol,
             timeframe=timeframe,
@@ -257,14 +329,16 @@ class GeminiRestAiProvider(AiProvider):
                     "Calibrated research estimate based on live market telemetry; no profit guarantee.",
                 )
             )[:500],
-            indicator_summary=str(
-                parsed.get(
-                    "indicator_summary",
-                    f"RSI(14)={tech.rsi14}, EMA20={tech.ema20}, EMA50={tech.ema50}, ATR={tech.atr14}",
-                )
-            )[:1500],
+            indicator_summary=indicator_summary,
             suggested_action=action,
             data_source=data_source,
+            market_price=inferred_price,
+            analysis_timestamp_utc=datetime.now(timezone.utc).isoformat(),
+            reasoning=reasoning[:800],
+            confidence_basis=f"Indicator confluence across RSI(14)={tech.rsi14}, MACD hist={tech.macd_histogram}, trend={tech.trend_label}, volatility={tech.volatility_label}.",
+            entry_price=entry_p,
+            stop_loss=sl,
+            take_profit=tp,
         )
 
     async def chat(

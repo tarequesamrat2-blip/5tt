@@ -401,6 +401,13 @@ fun SettingsScreen(
                     ) {
                         Text("Open Admin Live Diagnostics")
                     }
+                    if (com.example.BuildConfig.DEBUG) {
+                        Text(
+                            text = "DEBUG build: Open Admin Live Diagnostics to test App Check tokens and copy this phone's Debug Secret without Android Studio.",
+                            style = MonoTextStyles.Caption,
+                            color = WarningAmber
+                        )
+                    }
                 }
                 if (auditLogs.isNotEmpty()) {
                     Surface(color = SlateCard, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {

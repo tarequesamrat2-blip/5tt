@@ -42,7 +42,36 @@ def verify_firebase_token(authorization: str = Header(default="")) -> str:
         ) from exc
 
 
-def rate_limit_guard(user_id: str = Depends(verify_firebase_token)) -> str:
+def verify_app_check_token(
+    x_firebase_appcheck: str = Header(default="", alias="X-Firebase-AppCheck"),
+) -> str | None:
+    token = x_firebase_appcheck.strip()
+    if not token:
+        if settings.enforce_app_check:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Missing Firebase App Check token (X-Firebase-AppCheck header required).",
+            )
+        return None
+    try:
+        import firebase_admin
+        from firebase_admin import app_check as fb_app_check
+
+        if not firebase_admin._apps:
+            firebase_admin.initialize_app()
+        claims = fb_app_check.verify_token(token)
+        return str(claims.get("app_id", "verified"))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid Firebase App Check token (HTTP 403).",
+        ) from exc
+
+
+def rate_limit_guard(
+    user_id: str = Depends(verify_firebase_token),
+    _app_check: str | None = Depends(verify_app_check_token),
+) -> str:
     now = time.monotonic()
     hits = [t for t in _rate_bucket.get(user_id, []) if now - t < 60.0]
     if len(hits) >= 120:

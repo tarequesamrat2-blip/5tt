@@ -310,7 +310,7 @@ open class WorkspaceRepository(
         val res = updateWorkspaceFields(
             mapOf(
                 "emergencyStopActive" to active,
-                "paperAutoModeActive" to if (active) false else false
+                "paperAutoModeActive" to false
             )
         )
         if (res.isSuccess) {
@@ -400,7 +400,7 @@ open class WorkspaceRepository(
         }
     }
 
-    suspend fun submitSimulatedOrder(
+    open suspend fun submitSimulatedOrder(
         workspace: UserWorkspaceDoc,
         asset: MarketAsset,
         side: String,
@@ -538,7 +538,7 @@ open class WorkspaceRepository(
         }
     }
 
-    suspend fun closeSimulatedOrder(
+    open suspend fun closeSimulatedOrder(
         workspace: UserWorkspaceDoc,
         order: SimulatedOrderDoc,
         markPrice: Double,

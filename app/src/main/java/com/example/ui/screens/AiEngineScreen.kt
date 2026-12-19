@@ -884,6 +884,16 @@ fun AiEngineScreen(
                                 color = WarningAmber
                             )
                         }
+                        if (liveResearch.marketPrice > 0.0) {
+                            Text(
+                                text = "Market Price: ${"%.5f".format(liveResearch.marketPrice)}" +
+                                    if (liveResearch.signalAction in setOf("BUY", "SELL") && liveResearch.stopLossPrice > 0.0 && liveResearch.takeProfitPrice > 0.0) {
+                                        " • Entry: ${"%.5f".format(liveResearch.entryPrice)} • SL: ${"%.5f".format(liveResearch.stopLossPrice)} • TP: ${"%.5f".format(liveResearch.takeProfitPrice)}"
+                                    } else "",
+                                style = MonoTextStyles.Caption,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                         if (liveResearch.rsi14 > 0.0 || liveResearch.ema20 > 0.0) {
                             Text(
                                 text = "RSI(14)=${"%.1f".format(liveResearch.rsi14)} • MACD Hist=${"%.5f".format(liveResearch.macdHistogram)} • EMA20=${"%.4f".format(liveResearch.ema20)} / EMA50=${"%.4f".format(liveResearch.ema50)} / EMA200=${"%.4f".format(liveResearch.ema200)}",
@@ -893,6 +903,9 @@ fun AiEngineScreen(
                         }
                         if (liveResearch.reasoning.isNotBlank()) {
                             Text("Signal Reasoning: ${liveResearch.reasoning}", style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (liveResearch.confidenceBasis.isNotBlank()) {
+                            Text("Confidence Basis: ${liveResearch.confidenceBasis}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                         }
                         Text(liveResearch.indicatorSummary, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                         if (liveResearch.supportLevels.isNotEmpty() || liveResearch.resistanceLevels.isNotEmpty()) {

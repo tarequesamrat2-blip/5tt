@@ -10,8 +10,9 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.database import get_db, init_db
+from app.database import SessionLocal, get_db, init_db
 from app.deps import ensure_user_workspace, rate_limit_guard, require_admin_user
+from app.services.auto_trader import AutoPaperTrader, compute_trade_risk_stats
 from app.services.diagnostics import build_admin_diagnostics, tracker as diagnostics_tracker
 from app.models import (
     AiAnalysis,
@@ -31,6 +32,8 @@ from app.schemas import (
     AiAnalyzeRequest,
     AiChatRequest,
     AiChatResponse,
+    AutoPaperStartRequest,
+    AutoPaperStatusResponse,
     BacktestRequest,
     BacktestResponse,
     BookmarkCreate,
@@ -39,7 +42,7 @@ from app.schemas import (
     PaperOrderRequest,
     RiskProfileUpdate,
 )
-from app.services.ai_provider import AiServiceUnavailableError, get_ai_provider
+from app.services.ai_provider import AiServiceUnavailableError, build_trade_levels, get_ai_provider
 from app.services.indicators import Candle, compute_full_snapshot
 from app.services.market_data import fetch_live_candles, normalize_symbol
 from app.services.paper_engine import settle_simulated_close
@@ -67,10 +70,16 @@ app.add_middleware(
     allow_origins=list(settings.cors_origins),
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE"],
-    allow_headers=["Authorization", "Content-Type", "X-User-Id"],
+    allow_headers=["Authorization", "Content-Type", "X-User-Id", "X-Firebase-AppCheck"],
 )
 
 _ai_provider = get_ai_provider(settings)
+_auto_trader = AutoPaperTrader(
+    session_factory=SessionLocal,
+    market_fetcher=fetch_live_candles,
+    ai_provider_getter=lambda: _ai_provider,
+    allow_demo_fallback=settings.allow_demo_fallback,
+)
 app.include_router(sports_router)
 
 
@@ -242,8 +251,17 @@ async def analyze_market(
     db.add(record)
     db.commit()
 
+    latest_price = float(candles[-1].close)
+    entry_p, sl, tp = build_trade_levels(res.suggested_action, latest_price, tech)
+    payload_dict = dict(res.__dict__)
+    payload_dict["market_price"] = latest_price
+    payload_dict["entry_price"] = entry_p
+    payload_dict["stop_loss"] = sl
+    payload_dict["take_profit"] = tp
+    if not payload_dict.get("analysis_timestamp_utc"):
+        payload_dict["analysis_timestamp_utc"] = datetime.now(timezone.utc).isoformat()
     return AiAnalysisResponse(
-        **res.__dict__,
+        **payload_dict,
         simulation_disclaimer="Research and simulated paper trading only. Not financial advice.",
     )
 
@@ -436,13 +454,15 @@ def place_simulated_order(
     strat = db.get(Strategy, payload.strategy_id)
     strategy_enabled = strat.enabled if strat is not None else True
 
+    today_loss_usd, consecutive_losses = compute_trade_risk_stats(db, user_id)
+
     decision = evaluate_risk(
         RiskContext(
             emergency_stop_active=risk.emergency_stop_active,
             strategy_enabled=strategy_enabled,
             data_age_seconds=payload.data_age_seconds,
             existing_idempotency_keys=existing_keys,
-            today_realized_loss_usd=0.0,
+            today_realized_loss_usd=today_loss_usd,
             max_daily_loss_usd=float(risk.max_daily_loss_usd),
             requested_notional_usd=payload.notional_usd,
             max_position_size_usd=float(risk.max_position_size_usd),
@@ -451,11 +471,13 @@ def place_simulated_order(
             current_exposure_usd=sum(float(o.notional_usd) for o in open_orders),
             virtual_balance_usd=float(portfolio.virtual_balance_usd),
             max_exposure_pct=float(risk.max_exposure_pct),
-            consecutive_losses=0,
+            consecutive_losses=consecutive_losses,
             max_consecutive_losses=risk.max_consecutive_losses,
             stop_loss=payload.stop_loss,
             take_profit=payload.take_profit,
             idempotency_key=payload.idempotency_key,
+            side=payload.side,
+            entry_price=payload.entry_price,
         )
     )
     if not decision.approved:
@@ -565,6 +587,42 @@ def close_simulated_order(
     }
 
 
+@app.post("/api/v1/paper/auto/start", response_model=AutoPaperStatusResponse)
+async def start_auto_paper_trading(
+    payload: AutoPaperStartRequest,
+    user_id: str = Depends(rate_limit_guard),
+    db: Session = Depends(get_db),
+) -> AutoPaperStatusResponse:
+    _, _, risk = ensure_user_workspace(db, user_id)
+    if risk.emergency_stop_active:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot start automatic paper trading while Emergency Stop is active.",
+        )
+    state = await _auto_trader.start(
+        user_id=user_id,
+        symbol=payload.symbol,
+        timeframe=payload.timeframe,
+        notional_usd=payload.notional_usd,
+        interval_seconds=payload.interval_seconds,
+    )
+    return AutoPaperStatusResponse(**state)
+
+
+@app.post("/api/v1/paper/auto/stop", response_model=AutoPaperStatusResponse)
+def stop_auto_paper_trading(
+    user_id: str = Depends(rate_limit_guard),
+) -> AutoPaperStatusResponse:
+    return AutoPaperStatusResponse(**_auto_trader.stop(user_id))
+
+
+@app.get("/api/v1/paper/auto/status", response_model=AutoPaperStatusResponse)
+def get_auto_paper_trading_status(
+    user_id: str = Depends(rate_limit_guard),
+) -> AutoPaperStatusResponse:
+    return AutoPaperStatusResponse(**_auto_trader.status(user_id))
+
+
 @app.post("/api/v1/browser/bookmarks")
 def add_bookmark(
     payload: BookmarkCreate,
@@ -609,12 +667,24 @@ async def realtime_stream(websocket: WebSocket, symbol: str = "BTCUSDT", timefra
     await websocket.accept()
     try:
         while True:
-            feed = await fetch_live_candles(
-                symbol=symbol,
-                timeframe=timeframe,
-                limit=60,
-                allow_demo_fallback=settings.allow_demo_fallback,
-            )
+            try:
+                feed = await fetch_live_candles(
+                    symbol=symbol,
+                    timeframe=timeframe,
+                    limit=60,
+                    allow_demo_fallback=settings.allow_demo_fallback,
+                )
+            except Exception as exc:
+                await websocket.send_json(
+                    {
+                        "type": "market_error",
+                        "symbol": normalize_symbol(symbol),
+                        "detail": f"Upstream feed error: {exc}",
+                        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                    }
+                )
+                await asyncio.sleep(3.0)
+                continue
             if feed.candles:
                 latest = feed.candles[-1]
                 await websocket.send_json(

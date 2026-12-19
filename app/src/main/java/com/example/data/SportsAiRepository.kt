@@ -202,9 +202,8 @@ class FirebaseGeminiSportsProvider : SportsAiPredictionProvider {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Gemini sports prediction failed: ${e.message}", e)
-            val reason = e.message?.takeIf { it.isNotBlank() } ?: "Gemini AI service unreachable"
-            Result.failure(IllegalStateException("Sports AI unavailable: $reason", e))
+            Log.e(TAG, "Gemini sports prediction failed: ${AiErrorClassifier.sanitize(e.message)}", e)
+            Result.failure(AiErrorClassifier.formatFriendlyAiError(e, prefix = "Sports AI"))
         }
     }
 

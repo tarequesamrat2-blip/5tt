@@ -9,6 +9,7 @@ import com.example.data.AiChatContext
 import com.example.data.AiChatMessage
 import com.example.data.AiChatRole
 import com.example.data.AiCommandInterpreter
+import com.example.data.AiErrorClassifier
 import com.example.data.AiResearchResult
 import com.example.data.AlertNotifier
 import com.example.data.AuditLogDoc
@@ -103,6 +104,8 @@ object AdminAccessPolicy {
 data class LiveDiagnosticsState(
     val backendStatus: String = "Standalone Cloud Mode (Firebase)",
     val databaseStatus: String = "Checking Firestore...",
+    val appCheckStatus: String = "Unprobed",
+    val appCheckDetail: String = "",
     val geminiAiStatus: String = "Not Started",
     val forexProviderStatus: String = "Pending",
     val cryptoProviderStatus: String = "Pending",
@@ -259,6 +262,8 @@ class NexusViewModel(
     private var chatStreamJob: Job? = null
     private val lastConditionAlertTimestamps = HashMap<String, Long>()
     private val lastRsiZoneBySymbol = HashMap<String, String>()
+    private val closingOrderIds = mutableSetOf<String>()
+    private var consecutiveAutoFailures = 0
 
     init {
         viewModelScope.launch {
@@ -711,7 +716,11 @@ class NexusViewModel(
             showBanner("Reset Emergency Stop in Settings or Control Center before starting Paper Auto Mode.", isError = true)
             return
         }
+        // Prevent duplicate concurrent analysis or auto-trading loops.
+        analysisJob?.cancel()
+        analysisJob = null
         paperAutoJob?.cancel()
+        consecutiveAutoFailures = 0
         viewModelScope.launch {
             workspaceRepo.updateWorkspaceFields(mapOf("paperAutoModeActive" to true))
             workspaceRepo.logAuditEvent("PAPER_AUTO_START", "INFO", "Started Paper Auto Mode on ${_uiState.value.selectedAsset.symbol} (${_uiState.value.selectedTimeframe.code}).")
@@ -719,6 +728,8 @@ class NexusViewModel(
         _uiState.update {
             it.copy(
                 engineState = EngineActivityState.PAPER_AUTO,
+                aiError = null,
+                marketError = null,
                 currentActivityNote = "Paper Auto Mode loop active (validating market, multi-timeframe indicators, AI, strategy, and risk limits)."
             )
         }
@@ -726,11 +737,24 @@ class NexusViewModel(
             while (true) {
                 val currentWs = (workspaceState.value as? StreamState.Success)?.data
                 if (currentWs?.emergencyStopActive == true) {
-                    _uiState.update { it.copy(engineState = EngineActivityState.EMERGENCY_STOP, currentActivityNote = "Halted by Emergency Kill-Switch.") }
+                    viewModelScope.launch {
+                        workspaceRepo.updateWorkspaceFields(mapOf("paperAutoModeActive" to false))
+                    }
+                    _uiState.update {
+                        it.copy(
+                            engineState = EngineActivityState.EMERGENCY_STOP,
+                            isAiRunning = false,
+                            currentActivityNote = "Halted by Emergency Kill-Switch."
+                        )
+                    }
                     break
                 }
-                runSingleAnalysisCycle(executePaperOrder = true)
-                delay(22_000L)
+                val shouldContinue = runSingleAnalysisCycle(executePaperOrder = true)
+                if (!shouldContinue) {
+                    paperAutoJob = null
+                    break
+                }
+                delay(AUTO_LOOP_INTERVAL_MS)
             }
         }
     }
@@ -784,7 +808,23 @@ class NexusViewModel(
         showBanner("Emergency Stop cleared.", isError = false)
     }
 
-    private suspend fun runSingleAnalysisCycle(executePaperOrder: Boolean) {
+    private fun haltAutoModeSafely(reason: String) {
+        viewModelScope.launch {
+            workspaceRepo.updateWorkspaceFields(mapOf("paperAutoModeActive" to false))
+            workspaceRepo.logAuditEvent("PAPER_AUTO_HALT", "WARNING", sanitizeDiagnosticText(reason))
+        }
+        _uiState.update {
+            it.copy(
+                isAiRunning = false,
+                engineState = EngineActivityState.ERROR,
+                aiError = reason,
+                currentActivityNote = "Auto Mode halted safely: $reason"
+            )
+        }
+        showBanner("Auto Mode stopped safely: $reason", isError = true)
+    }
+
+    private suspend fun runSingleAnalysisCycle(executePaperOrder: Boolean): Boolean {
         val asset = _uiState.value.selectedAsset
         val tf = _uiState.value.selectedTimeframe
         val higherTf = tf.higherConfluenceTimeframe()
@@ -806,7 +846,7 @@ class NexusViewModel(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val msg = e.localizedMessage ?: "Market feed unreachable"
+            val msg = sanitizeDiagnosticText(e.localizedMessage ?: "Market feed unreachable")
             _uiState.update {
                 it.copy(
                     isAiRunning = false,
@@ -816,7 +856,21 @@ class NexusViewModel(
                     currentActivityNote = "Market validation failed: $msg"
                 )
             }
-            return
+            if (executePaperOrder) {
+                consecutiveAutoFailures++
+                if (consecutiveAutoFailures >= MAX_CONSECUTIVE_AUTO_FAILURES) {
+                    haltAutoModeSafely("Market data unavailable ($consecutiveAutoFailures consecutive failures): $msg")
+                    return false
+                }
+                _uiState.update {
+                    it.copy(
+                        engineState = EngineActivityState.PAPER_AUTO,
+                        currentActivityNote = "Market feed error ($consecutiveAutoFailures/$MAX_CONSECUTIVE_AUTO_FAILURES). Retrying safely..."
+                    )
+                }
+                return true
+            }
+            return false
         }
 
         // Strict Validation Gate: refuse to emit live signals or run AI on empty, errored, stale, or mismatched demo data
@@ -831,7 +885,15 @@ class NexusViewModel(
                     currentActivityNote = errMsg
                 )
             }
-            return
+            if (executePaperOrder) {
+                consecutiveAutoFailures++
+                if (consecutiveAutoFailures >= MAX_CONSECUTIVE_AUTO_FAILURES) {
+                    haltAutoModeSafely("Data validation failed $consecutiveAutoFailures times: $errMsg")
+                    return false
+                }
+                return true
+            }
+            return false
         }
         if (snap.status == MarketDataStatus.STALE || (!forceDemo && snap.status == MarketDataStatus.HISTORICAL_SAMPLE)) {
             val staleMsg = "Data Validation Gate: ${snap.status.label}. Live trading signals blocked until fresh candles arrive."
@@ -844,8 +906,19 @@ class NexusViewModel(
                     currentActivityNote = staleMsg
                 )
             }
-            return
+            if (executePaperOrder) {
+                consecutiveAutoFailures++
+                if (consecutiveAutoFailures >= MAX_CONSECUTIVE_AUTO_FAILURES) {
+                    haltAutoModeSafely(staleMsg)
+                    return false
+                }
+                return true
+            }
+            return false
         }
+
+        // Keep SL/TP checks running on fresh prices fetched during the cycle.
+        checkOpenPositionsSlTp(snap.asset.symbol, snap.lastPrice)
 
         val higherSnap = if (higherTf != tf) {
             try {
@@ -891,13 +964,14 @@ class NexusViewModel(
         if (aiRes.isFailure) {
             val msg = aiRes.exceptionOrNull()?.localizedMessage ?: "AI provider unavailable"
             val sanitized = sanitizeDiagnosticText(msg)
+            val isAuthError = AiErrorClassifier.isNonTransientAuthError(msg)
             _uiState.update {
                 it.copy(
                     isAiRunning = false,
                     aiError = msg,
-                    aiServiceStatus = if (it.aiServiceStatus == AiServiceStatus.NOT_INITIALIZED) AiServiceStatus.ERROR else it.aiServiceStatus,
+                    aiServiceStatus = if (it.aiServiceStatus == AiServiceStatus.NOT_INITIALIZED || isAuthError) AiServiceStatus.ERROR else it.aiServiceStatus,
                     aiServiceStatusMessage = msg,
-                    engineState = if (executePaperOrder) EngineActivityState.PAPER_AUTO else EngineActivityState.ERROR,
+                    engineState = if (executePaperOrder && !isAuthError) EngineActivityState.PAPER_AUTO else EngineActivityState.ERROR,
                     currentActivityNote = "AI failed: $msg",
                     diagnostics = it.diagnostics.copy(
                         geminiAiStatus = "Error: $sanitized",
@@ -906,10 +980,34 @@ class NexusViewModel(
                     )
                 )
             }
-            return
+            if (executePaperOrder) {
+                if (isAuthError) {
+                    haltAutoModeSafely(msg)
+                    return false
+                }
+                consecutiveAutoFailures++
+                if (consecutiveAutoFailures >= MAX_CONSECUTIVE_AUTO_FAILURES) {
+                    haltAutoModeSafely("AI provider failed $consecutiveAutoFailures times: $sanitized")
+                    return false
+                }
+                return true
+            }
+            return false
         }
 
-        val research = aiRes.getOrThrow()
+        consecutiveAutoFailures = 0
+        val rawResearch = aiRes.getOrThrow()
+        val research = rawResearch.copy(
+            marketPrice = if (rawResearch.marketPrice > 0.0) rawResearch.marketPrice else snap.lastPrice,
+            entryPrice = if (rawResearch.entryPrice > 0.0 || rawResearch.signalAction == "WAIT") rawResearch.entryPrice else snap.lastPrice,
+            entryZoneLow = if (rawResearch.entryZoneLow > 0.0 || rawResearch.signalAction == "WAIT") rawResearch.entryZoneLow else signal.entryZoneLow,
+            entryZoneHigh = if (rawResearch.entryZoneHigh > 0.0 || rawResearch.signalAction == "WAIT") rawResearch.entryZoneHigh else signal.entryZoneHigh,
+            stopLossPrice = if (rawResearch.stopLossPrice > 0.0 || rawResearch.signalAction == "WAIT") rawResearch.stopLossPrice else signal.suggestedStopLoss,
+            takeProfitPrice = if (rawResearch.takeProfitPrice > 0.0 || rawResearch.signalAction == "WAIT") rawResearch.takeProfitPrice else signal.suggestedTakeProfit,
+            confidenceBasis = rawResearch.confidenceBasis.ifBlank {
+                "Indicator alignment across RSI(14)=${"%.1f".format(tech.rsi14)}, MACD hist=${"%.5f".format(tech.macd.histogram)}, EMA trend (${tech.trendDirection}), and volatility (${tech.volatilityRegime})."
+            }
+        )
         _uiState.update {
             it.copy(
                 latestAiResearch = research,
@@ -927,6 +1025,9 @@ class NexusViewModel(
             )
         }
 
+        val slTpSummary = if (research.signalAction in setOf("BUY", "SELL") && research.stopLossPrice > 0.0 && research.takeProfitPrice > 0.0) {
+            " | Entry=${"%.5f".format(research.entryPrice)} SL=${"%.5f".format(research.stopLossPrice)} TP=${"%.5f".format(research.takeProfitPrice)}"
+        } else ""
         val savedAnalysisId = workspaceRepo.saveAnalysis(
             AiAnalysisDoc(
                 symbol = research.symbol,
@@ -935,7 +1036,7 @@ class NexusViewModel(
                 bias = research.bias,
                 confidenceScore = research.confidenceScore.toLong(),
                 volatility = research.volatility,
-                indicatorSummary = "${research.indicatorSummary} Signal=${research.signalAction}: ${research.reasoning} (Uncertainty ${research.uncertaintyPct}%: ${research.uncertaintyNote})",
+                indicatorSummary = "${research.indicatorSummary} Price=${"%.5f".format(research.marketPrice)} Signal=${research.signalAction}: ${research.reasoning}$slTpSummary (Basis: ${research.confidenceBasis} | Uncertainty ${research.uncertaintyPct}%: ${research.uncertaintyNote})",
                 supportLevels = research.supportLevels,
                 resistanceLevels = research.resistanceLevels,
                 scenarios = research.scenarios,
@@ -946,32 +1047,45 @@ class NexusViewModel(
             )
         ).getOrElse { "" }
 
-        if (!executePaperOrder || ws == null) {
-            if (!executePaperOrder) {
-                _uiState.update { it.copy(engineState = EngineActivityState.IDLE) }
+        if (!executePaperOrder) {
+            _uiState.update { it.copy(engineState = EngineActivityState.IDLE) }
+            return false
+        }
+
+        if (ws == null) {
+            _uiState.update {
+                it.copy(currentActivityNote = "Auto Mode: Waiting for virtual paper trading account to finish loading.")
             }
-            return
+            return true
         }
 
         if (signal.isBlockedByValidation) {
             _uiState.update {
                 it.copy(currentActivityNote = "Auto Mode: Signal blocked by data validation gate.")
             }
-            return
+            return true
+        }
+
+        val normalizedAiSignal = research.signalAction.uppercase()
+        if (normalizedAiSignal == "WAIT" || signal.action == SignalAction.HOLD) {
+            _uiState.update {
+                it.copy(currentActivityNote = "Auto Mode: Holding on WAIT signal (${stratType.displayName}=${signal.action.displayLabel}, AI=$normalizedAiSignal/${research.bias}).")
+            }
+            return true
         }
 
         val strategyEnabled = stratDoc?.enabled ?: true
         val alignedSide = when {
-            signal.action == SignalAction.BUY && research.bias == "BULLISH" -> "BUY"
-            signal.action == SignalAction.SELL && research.bias == "BEARISH" -> "SELL"
+            signal.action == SignalAction.BUY && normalizedAiSignal == "BUY" && research.bias != "BEARISH" -> "BUY"
+            signal.action == SignalAction.SELL && normalizedAiSignal == "SELL" && research.bias != "BULLISH" -> "SELL"
             else -> null
         }
 
         if (alignedSide == null) {
             _uiState.update {
-                it.copy(currentActivityNote = "Auto Mode: Holding (${stratType.displayName}=${signal.action.displayLabel}, AI=${research.bias}). Waiting for aligned setup.")
+                it.copy(currentActivityNote = "Auto Mode: Holding (${stratType.displayName}=${signal.action.displayLabel}, AI=$normalizedAiSignal/${research.bias}). Waiting for aligned BUY/SELL setup.")
             }
-            return
+            return true
         }
 
         val orders = (ordersState.value as? StreamState.Success)?.data.orEmpty()
@@ -980,10 +1094,29 @@ class NexusViewModel(
             _uiState.update {
                 it.copy(currentActivityNote = "Auto Mode: Monitoring existing open ${asset.symbol} virtual position.")
             }
-            return
+            return true
         }
 
-        val notional = minOf(ws.maxPositionSizeUsd, ws.virtualBalanceUsd * 0.10).coerceAtLeast(100.0)
+        if (ws.virtualBalanceUsd <= 0.0) {
+            _uiState.update {
+                it.copy(currentActivityNote = "Auto Mode: Insufficient virtual balance ($0.00) to open a paper order.")
+            }
+            return true
+        }
+
+        val baseNotional = minOf(ws.maxPositionSizeUsd, ws.virtualBalanceUsd * 0.10)
+        val notional = if (ws.virtualBalanceUsd >= 100.0) {
+            baseNotional.coerceAtLeast(100.0).coerceAtMost(ws.virtualBalanceUsd)
+        } else {
+            baseNotional.coerceAtMost(ws.virtualBalanceUsd)
+        }
+        if (notional <= 0.0) {
+            _uiState.update {
+                it.copy(currentActivityNote = "Auto Mode: Computed virtual order size is zero; skipping order.")
+            }
+            return true
+        }
+
         val candleAge = System.currentTimeMillis() - snap.updatedAtMs
         val idempotencyKey = "auto_${asset.symbol}_${tf.code}_${snap.candles.last().timestampMs}_$alignedSide"
 
@@ -1009,13 +1142,14 @@ class NexusViewModel(
 
         orderResult.onSuccess {
             _uiState.update {
-                it.copy(currentActivityNote = "Auto Mode executed Sim $alignedSide ${asset.symbol} ($${"%.0f".format(notional)}).")
+                it.copy(currentActivityNote = "Auto Mode executed Sim $alignedSide ${asset.symbol} ($${"%.2f".format(notional)}).")
             }
         }.onFailure { err ->
             _uiState.update {
                 it.copy(currentActivityNote = "Risk Engine blocked auto order: ${err.message}")
             }
         }
+        return true
     }
 
     fun sendAiChatMessage(rawPrompt: String) {
@@ -1182,6 +1316,9 @@ class NexusViewModel(
         }
     }
 
+    internal fun evaluateSlTpForPrice(symbol: String, currentPrice: Double) =
+        checkOpenPositionsSlTp(symbol, currentPrice)
+
     private fun checkOpenPositionsSlTp(symbol: String, currentPrice: Double) {
         if (currentPrice <= 0.0) return
         val ws = (workspaceState.value as? StreamState.Success)?.data ?: return
@@ -1190,22 +1327,35 @@ class NexusViewModel(
         if (matchingOpen.isEmpty()) return
 
         for (order in matchingOpen) {
+            if (order.id in closingOrderIds) continue
             val hitReason = when (order.side) {
                 "BUY" -> when {
-                    currentPrice <= order.stopLossPrice -> "Simulated Stop-Loss triggered"
-                    currentPrice >= order.takeProfitPrice -> "Simulated Take-Profit triggered"
+                    order.stopLossPrice > 0.0 && currentPrice <= order.stopLossPrice -> "Simulated Stop-Loss triggered"
+                    order.takeProfitPrice > 0.0 && currentPrice >= order.takeProfitPrice -> "Simulated Take-Profit triggered"
                     else -> null
                 }
                 "SELL" -> when {
-                    currentPrice >= order.stopLossPrice -> "Simulated Stop-Loss triggered"
-                    currentPrice <= order.takeProfitPrice -> "Simulated Take-Profit triggered"
+                    order.stopLossPrice > 0.0 && currentPrice >= order.stopLossPrice -> "Simulated Stop-Loss triggered"
+                    order.takeProfitPrice > 0.0 && currentPrice <= order.takeProfitPrice -> "Simulated Take-Profit triggered"
                     else -> null
                 }
                 else -> null
             }
             if (hitReason != null) {
+                closingOrderIds.add(order.id)
                 viewModelScope.launch {
-                    workspaceRepo.closeSimulatedOrder(ws, order, currentPrice, hitReason)
+                    try {
+                        workspaceRepo.closeSimulatedOrder(ws, order, currentPrice, hitReason)
+                            .onSuccess { pnl ->
+                                _uiState.update {
+                                    it.copy(
+                                        currentActivityNote = "$hitReason on ${order.symbol} (Net P/L ${if (pnl >= 0) "+" else ""}$${"%.2f".format(pnl)})."
+                                    )
+                                }
+                            }
+                    } finally {
+                        closingOrderIds.remove(order.id)
+                    }
                 }
             }
         }
@@ -1468,11 +1618,26 @@ class NexusViewModel(
                 }
             }
 
+            val appCheckDiag = com.example.data.AppCheckHelper.diagnostics.value
+            val appCheckStatusText = buildString {
+                append(appCheckDiag.providerType)
+                append(" • ")
+                append(appCheckDiag.tokenProbeState)
+                if (appCheckDiag.tokenProbeStatusCode.isNotBlank()) {
+                    append(" (")
+                    append(appCheckDiag.tokenProbeStatusCode)
+                    append(")")
+                }
+            }
+            val appCheckDetailText = appCheckDiag.tokenProbeSummary.ifBlank { appCheckDiag.note }
+
             _uiState.update { state ->
                 state.copy(
                     diagnostics = LiveDiagnosticsState(
                         backendStatus = finalBackendStatus,
                         databaseStatus = finalDbStatus,
+                        appCheckStatus = appCheckStatusText,
+                        appCheckDetail = appCheckDetailText,
                         geminiAiStatus = geminiStatus,
                         forexProviderStatus = forexStatus,
                         cryptoProviderStatus = cryptoStatus,
@@ -1579,14 +1744,10 @@ class NexusViewModel(
 
     companion object {
         private const val TAG = "NexusViewModel"
-        private val SECRET_REDACTION_REGEX = Regex(
-            "(AIza[0-9A-Za-z\\-_]{10,}|apiKey=[^&\\s]+|key=[^&\\s]+|Bearer\\s+[A-Za-z0-9\\-_\\.]+)",
-            RegexOption.IGNORE_CASE
-        )
+        private const val AUTO_LOOP_INTERVAL_MS = 22_000L
+        private const val MAX_CONSECUTIVE_AUTO_FAILURES = 3
 
-        fun sanitizeDiagnosticText(raw: String?): String {
-            if (raw.isNullOrBlank()) return ""
-            return SECRET_REDACTION_REGEX.replace(raw, "[REDACTED]").take(280)
-        }
+        fun sanitizeDiagnosticText(raw: String?): String =
+            AiErrorClassifier.sanitize(raw).take(280)
     }
 }

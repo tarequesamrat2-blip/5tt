@@ -1,6 +1,7 @@
 package com.example.data
 
 import com.google.firebase.Firebase
+import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
@@ -46,13 +47,19 @@ class BackendSyncClient(
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build(),
-    private val idTokenProvider: (suspend () -> String?)? = null
+    private val idTokenProvider: (suspend () -> String?)? = null,
+    private val appCheckTokenProvider: (suspend () -> String?)? = null
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     private suspend fun resolveBearerToken(): String? {
         if (idTokenProvider != null) return idTokenProvider.invoke()
         return runCatching { Firebase.auth.currentUser?.getIdToken(false)?.await()?.token }.getOrNull()
+    }
+
+    private suspend fun resolveAppCheckToken(): String? {
+        if (appCheckTokenProvider != null) return appCheckTokenProvider.invoke()
+        return runCatching { FirebaseAppCheck.getInstance().getAppCheckToken(false).await().token }.getOrNull()
     }
 
     suspend fun checkHealth(baseUrl: String): BackendHealthStatus = withContext(Dispatchers.IO) {
@@ -94,12 +101,15 @@ class BackendSyncClient(
             ?: return@withContext Result.failure(
                 IllegalStateException("Google Sign-In Firebase ID token unavailable.")
             )
+        val appCheckToken = resolveAppCheckToken()?.takeIf { it.isNotBlank() }
         try {
-            val req = Request.Builder()
+            val reqBuilder = Request.Builder()
                 .url("$normalized/api/v1/admin/diagnostics?run_live_probes=$runLiveProbes")
                 .header("Authorization", "Bearer $token")
-                .get()
-                .build()
+            if (appCheckToken != null) {
+                reqBuilder.header("X-Firebase-AppCheck", appCheckToken)
+            }
+            val req = reqBuilder.get().build()
             httpClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
@@ -155,6 +165,7 @@ class BackendSyncClient(
             ?: return@withContext Result.failure(
                 IllegalStateException("Google Sign-In Firebase ID token unavailable. Please re-authenticate to use companion backend sync.")
             )
+        val appCheckToken = resolveAppCheckToken()?.takeIf { it.isNotBlank() }
         try {
             val historyArr = JSONArray()
             history.takeLast(8).forEach { msg ->
@@ -171,10 +182,14 @@ class BackendSyncClient(
                 put("prompt", prompt)
                 put("history", historyArr)
             }
-            val req = Request.Builder()
+            val reqBuilder = Request.Builder()
                 .url("$normalized/api/v1/ai/chat")
                 .header("Authorization", "Bearer $token")
                 .header("X-User-Id", userId)
+            if (appCheckToken != null) {
+                reqBuilder.header("X-Firebase-AppCheck", appCheckToken)
+            }
+            val req = reqBuilder
                 .post(payload.toString().toRequestBody(jsonMediaType))
                 .build()
             httpClient.newCall(req).execute().use { resp ->

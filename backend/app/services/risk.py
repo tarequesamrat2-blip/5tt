@@ -27,6 +27,8 @@ class RiskContext:
     stop_loss: float
     take_profit: float
     idempotency_key: str
+    side: str = ""
+    entry_price: float = 0.0
 
 
 def evaluate_risk(ctx: RiskContext, max_data_age_seconds: int = 180) -> RiskDecision:
@@ -40,6 +42,11 @@ def evaluate_risk(ctx: RiskContext, max_data_age_seconds: int = 180) -> RiskDeci
         return RiskDecision(False, "BLOCKED: Duplicate order idempotency key.")
     if ctx.stop_loss <= 0.0 or ctx.take_profit <= 0.0:
         return RiskDecision(False, "BLOCKED: Valid stop-loss and take-profit are required.")
+    if ctx.entry_price > 0.0:
+        if ctx.side == "BUY" and not (ctx.stop_loss < ctx.entry_price < ctx.take_profit):
+            return RiskDecision(False, "BLOCKED: BUY orders require stop-loss < entry price < take-profit.")
+        if ctx.side == "SELL" and not (ctx.take_profit < ctx.entry_price < ctx.stop_loss):
+            return RiskDecision(False, "BLOCKED: SELL orders require take-profit < entry price < stop-loss.")
     if ctx.today_realized_loss_usd >= ctx.max_daily_loss_usd:
         return RiskDecision(False, "BLOCKED: Maximum daily simulated loss limit reached.")
     if ctx.requested_notional_usd > ctx.max_position_size_usd:

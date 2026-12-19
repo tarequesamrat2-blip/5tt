@@ -1,5 +1,11 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Build
+import android.os.PersistableBundle
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,22 +21,35 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
+import com.example.data.AppCheckDiagnosticsState
+import com.example.data.AppCheckHelper
 import com.example.ui.LiveDiagnosticsState
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.GraphiteSurface
@@ -56,6 +75,8 @@ fun AdminDiagnosticsScreen(
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
+    val context = LocalContext.current
+    val appCheckDiag by AppCheckHelper.diagnostics.collectAsStateWithLifecycle()
 
     Column(
         modifier = modifier
@@ -157,11 +178,31 @@ fun AdminDiagnosticsScreen(
                             tint = ProfitEmerald
                         )
                         Text(
-                            "Security Guard Active: API keys, Firebase tokens, database credentials, and browser cookies are strictly masked.",
+                            "Security Guard Active: API keys, App Check JWT access tokens, database credentials, and browser cookies are strictly masked and never logged.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
                     }
+                }
+            }
+
+            item {
+                AppCheckDiagnosticsCard(
+                    appCheckDiag = appCheckDiag,
+                    onProbeToken = {
+                        AppCheckHelper.probeTokenAcquisition(context, forceRefresh = true)
+                    }
+                )
+            }
+
+            if (BuildConfig.DEBUG) {
+                item {
+                    DebugTokenSetupCard(
+                        appCheckDiag = appCheckDiag,
+                        onGenerateAndProbe = {
+                            AppCheckHelper.probeTokenAcquisition(context, forceRefresh = true)
+                        }
+                    )
                 }
             }
 
@@ -277,6 +318,266 @@ fun AdminDiagnosticsScreen(
 }
 
 @Composable
+private fun AppCheckDiagnosticsCard(
+    appCheckDiag: AppCheckDiagnosticsState,
+    onProbeToken: () -> Unit
+) {
+    val probeColor = when (appCheckDiag.tokenProbeState) {
+        "Acquired" -> ProfitEmerald
+        "Failed" -> LossCrimson
+        "Probing..." -> WarningAmber
+        else -> ElectricCyan
+    }
+    val isProbing = appCheckDiag.tokenProbeState == "Probing..."
+
+    Surface(
+        color = GraphiteSurface,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, HairlineBorder, RoundedCornerShape(14.dp))
+            .testTag("diag_appcheck_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                "Firebase App Check Token Diagnostics",
+                style = MaterialTheme.typography.titleSmall,
+                color = ElectricCyan
+            )
+            DiagnosticKeyValue("Build Variant", if (appCheckDiag.isDebugBuild) "DEBUG" else "RELEASE", TextSecondary)
+            DiagnosticKeyValue("Provider", appCheckDiag.providerType, if (appCheckDiag.initialized) ProfitEmerald else LossCrimson)
+            DiagnosticKeyValue("Token Source", appCheckDiag.tokenSource, TextSecondary)
+            if (appCheckDiag.isDebugBuild) {
+                DiagnosticKeyValue(
+                    "Local Debug Secret",
+                    if (appCheckDiag.hasLocalDebugSecret) "Present (masked)" else "Not generated yet",
+                    if (appCheckDiag.hasLocalDebugSecret) ProfitEmerald else WarningAmber
+                )
+            }
+            DiagnosticKeyValue("Token Probe", appCheckDiag.tokenProbeState, probeColor)
+            if (appCheckDiag.tokenProbeStatusCode.isNotBlank()) {
+                DiagnosticKeyValue("HTTP / Status", appCheckDiag.tokenProbeStatusCode, probeColor)
+            }
+            if (appCheckDiag.tokenLength > 0) {
+                val expText = if (appCheckDiag.tokenExpiresAtMs > 0L) {
+                    formatUtcTimestamp(appCheckDiag.tokenExpiresAtMs)
+                } else {
+                    "Unknown"
+                }
+                DiagnosticKeyValue("Token Metadata", "len=${appCheckDiag.tokenLength} chars • exp=$expText (JWT redacted)", ProfitEmerald)
+            }
+            if (appCheckDiag.tokenProbeSummary.isNotBlank()) {
+                Text(
+                    appCheckDiag.tokenProbeSummary,
+                    style = MonoTextStyles.Caption,
+                    color = if (appCheckDiag.tokenProbeState == "Failed") LossCrimson else TextSecondary
+                )
+            } else {
+                Text(appCheckDiag.note, style = MonoTextStyles.Caption, color = TextSecondary)
+            }
+            Button(
+                onClick = onProbeToken,
+                enabled = !isProbing,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ElectricCyan,
+                    contentColor = ObsidianBlack
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("diag_probe_appcheck_button")
+            ) {
+                if (isProbing) {
+                    CircularProgressIndicator(
+                        color = ObsidianBlack,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.padding(end = 8.dp)
+                    )
+                    Text("Checking App Check Token...")
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Test App Check Token",
+                        modifier = Modifier.padding(end = 6.dp)
+                    )
+                    Text("Test App Check Token")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DebugTokenSetupCard(
+    appCheckDiag: AppCheckDiagnosticsState,
+    onGenerateAndProbe: () -> Unit
+) {
+    val context = LocalContext.current
+    var revealSecret by remember { mutableStateOf(false) }
+    var feedbackMessage by remember { mutableStateOf("") }
+    // Re-read only on user action or after a probe finishes so the UI updates automatically.
+    val localSecret = remember(appCheckDiag.hasLocalDebugSecret, appCheckDiag.lastProbeAtMs, revealSecret) {
+        AppCheckHelper.readLocalDebugSecretForDeviceSetup(context)
+    }
+
+    Surface(
+        color = SlateCard,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, WarningAmber, RoundedCornerShape(14.dp))
+            .testTag("diag_debug_token_setup_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                "DEBUG Build: Phone-Only App Check Setup",
+                style = MaterialTheme.typography.titleSmall,
+                color = WarningAmber
+            )
+            Text(
+                "No Android Studio or USB cable needed. Register this device's local debug secret (NOT an access token JWT) in Firebase Console → Project gen-lang-client-0037385509 → App Check → Apps → com.aistudio.nexusai.krmzpq → Manage debug tokens.",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary
+            )
+            Surface(
+                color = ObsidianBlack,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, HairlineBorder, RoundedCornerShape(10.dp))
+            ) {
+                Text(
+                    text = when {
+                        localSecret.isNullOrBlank() -> "Not generated yet — tap 'Test App Check Token' above."
+                        revealSecret -> localSecret
+                        else -> "••••-••••-••••-•••• (masked • ${localSecret.length} chars)"
+                    },
+                    style = MonoTextStyles.DataValue,
+                    color = if (localSecret.isNullOrBlank()) WarningAmber else ProfitEmerald,
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("diag_debug_secret_text")
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        if (localSecret.isNullOrBlank()) {
+                            feedbackMessage = "Tap 'Test App Check Token' first so the Firebase SDK generates a debug secret."
+                            onGenerateAndProbe()
+                        } else {
+                            revealSecret = !revealSecret
+                            feedbackMessage = if (revealSecret) {
+                                "Secret revealed temporarily. Do not share screenshots publicly."
+                            } else {
+                                "Secret masked."
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("diag_reveal_debug_secret_button")
+                ) {
+                    Icon(
+                        imageVector = if (revealSecret) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                        contentDescription = if (revealSecret) "Hide Debug Secret" else "Reveal Debug Secret",
+                        modifier = Modifier.padding(end = 6.dp)
+                    )
+                    Text(if (revealSecret) "Hide" else "Reveal")
+                }
+                Button(
+                    onClick = {
+                        val current = AppCheckHelper.readLocalDebugSecretForDeviceSetup(context)
+                        if (current.isNullOrBlank()) {
+                            feedbackMessage = "No secret yet. Triggering token probe to let Firebase SDK generate one..."
+                            onGenerateAndProbe()
+                        } else {
+                            copySensitiveText(context, "Firebase App Check Debug Secret", current)
+                            feedbackMessage = "Debug secret copied (marked sensitive). Paste it into Firebase Console → App Check → Manage debug tokens."
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ProfitEmerald,
+                        contentColor = ObsidianBlack
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("diag_copy_debug_secret_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ContentCopy,
+                        contentDescription = "Copy Debug Secret",
+                        modifier = Modifier.padding(end = 6.dp)
+                    )
+                    Text("Copy Secret")
+                }
+            }
+            if (feedbackMessage.isNotBlank()) {
+                Text(
+                    feedbackMessage,
+                    style = MonoTextStyles.Caption,
+                    color = ElectricCyan,
+                    modifier = Modifier.testTag("diag_debug_secret_feedback")
+                )
+            }
+            Text(
+                "Security: Shown only in DEBUG builds (compiled out of release builds). Never commit or post this secret publicly.",
+                style = MonoTextStyles.Caption,
+                color = WarningAmber
+            )
+        }
+    }
+}
+
+private fun copySensitiveText(context: Context, label: String, value: String) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    val clip = ClipData.newPlainText(label, value).apply {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            description.extras = PersistableBundle().apply {
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+        } else {
+            description.extras = PersistableBundle().apply {
+                putBoolean("android.content.extra.IS_SENSITIVE", true)
+            }
+        }
+    }
+    clipboard.setPrimaryClip(clip)
+}
+
+@Composable
+private fun DiagnosticKeyValue(label: String, value: String, valueColor: Color) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary,
+            modifier = Modifier.padding(end = 12.dp)
+        )
+        Text(
+            value,
+            style = MonoTextStyles.Caption,
+            color = valueColor
+        )
+    }
+}
+
+@Composable
 private fun DiagnosticRowCard(
     title: String,
     value: String,
@@ -305,8 +606,8 @@ private fun statusColorFor(status: String): Color {
     val upper = status.uppercase()
     return when {
         listOf("ERROR", "UNREACHABLE", "FAILED", "DENIED", "BLOCKED", "403", "503").any { it in upper } -> LossCrimson
-        listOf("LIVE", "CONNECTED", "STARTED", "ONLINE", "OK").any { it in upper } -> ProfitEmerald
-        listOf("STALE", "PENDING", "NOT CONFIGURED", "UNPROBED", "RUNNING", "CHECKING", "EMPTY").any { it in upper } -> WarningAmber
+        listOf("LIVE", "CONNECTED", "STARTED", "ONLINE", "OK", "ACQUIRED").any { it in upper } -> ProfitEmerald
+        listOf("STALE", "PENDING", "NOT CONFIGURED", "UNPROBED", "RUNNING", "CHECKING", "EMPTY", "PROBING").any { it in upper } -> WarningAmber
         else -> ElectricCyan
     }
 }

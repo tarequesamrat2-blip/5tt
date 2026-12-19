@@ -55,6 +55,13 @@ class AiAnalysisResponse(BaseModel):
     suggested_action: Literal["SIMULATE_BUY", "SIMULATE_SELL", "HOLD_WAIT"]
     data_source: str
     simulation_disclaimer: str
+    market_price: float = 0.0
+    analysis_timestamp_utc: str = ""
+    reasoning: str = ""
+    confidence_basis: str = ""
+    entry_price: float = 0.0
+    stop_loss: float = 0.0
+    take_profit: float = 0.0
 
 
 class AiChatHistoryItem(BaseModel):
@@ -126,6 +133,26 @@ class PaperOrderRequest(BaseModel):
 class PaperOrderCloseRequest(BaseModel):
     exit_price: float = Field(..., gt=0)
     close_reason: str = Field(default="MANUAL_CLOSE", min_length=1, max_length=64)
+
+
+class AutoPaperStartRequest(BaseModel):
+    symbol: str = Field(..., min_length=3, max_length=32)
+    timeframe: Literal["1m", "5m", "15m", "1h", "4h", "1d"] = "1h"
+    notional_usd: float = Field(default=250.0, gt=0)
+    interval_seconds: float = Field(default=22.0, ge=1.0, le=3600.0)
+
+
+class AutoPaperStatusResponse(BaseModel):
+    active: bool
+    symbol: str | None = None
+    timeframe: str | None = None
+    notional_usd: float = 0.0
+    cycles_completed: int = 0
+    consecutive_failures: int = 0
+    last_outcome: str = "IDLE"
+    last_message: str = ""
+    last_run_utc: str | None = None
+    simulation_only: bool = True
 
 
 class BookmarkCreate(BaseModel):
