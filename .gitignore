@@ -24,6 +24,7 @@ backend/.env
 app/release/
 dist/
 build-logs/
+public/assets/aistudio/google-services*.json
 *.jks
 __pycache__/
 .pytest_cache/

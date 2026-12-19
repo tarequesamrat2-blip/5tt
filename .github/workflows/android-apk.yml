@@ -99,7 +99,9 @@ jobs:
       - name: Prepare Debug Keystore, Google Services & Gradle Wrapper
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
+          set +x
           chmod +x gradlew
           if [ -s debug.keystore.base64 ]; then
             tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
@@ -109,13 +111,42 @@ jobs:
               -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
               -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
-          if [ ! -s app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON" ]; then
-            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
-            echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON secret."
-          elif [ -s app/google-services.json ]; then
-            echo "Using repository app/google-services.json."
+          if [ ! -s app/google-services.json ]; then
+            if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n ' | base64 -d > app/google-services.json
+              echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret (RESTORED_FROM_SECRET=true)."
+              echo "GS_FROM_SECRET=true" >> "$GITHUB_ENV"
+            elif [ -n "$GOOGLE_SERVICES_JSON" ]; then
+              printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+              echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON secret (RESTORED_FROM_SECRET=true)."
+              echo "GS_FROM_SECRET=true" >> "$GITHUB_ENV"
+            else
+              echo "::warning::app/google-services.json is missing and neither GOOGLE_SERVICES_JSON nor GOOGLE_SERVICES_JSON_BASE64 secret is set."
+            fi
           else
-            echo "::warning::app/google-services.json is absent. APK will compile, but Google Sign-In/Firebase require app/google-services.json or the GOOGLE_SERVICES_JSON secret."
+            echo "Using repository app/google-services.json."
+          fi
+          if [ -s app/google-services.json ]; then
+            python3 - <<'PY'
+          import json, pathlib, sys
+          data = json.loads(pathlib.Path("app/google-services.json").read_text())
+          clients = data.get("client") or []
+          pkg_match = any(
+              ((c.get("client_info") or {}).get("android_client_info") or {}).get("package_name")
+              == "com.aistudio.nexusai.krmzpq"
+              for c in clients
+          )
+          has_web_oauth = any(
+              o.get("client_type") == 3
+              for c in clients
+              for o in (c.get("oauth_client") or [])
+          )
+          project_id = (data.get("project_info") or {}).get("project_id", "unknown")
+          print(f"Verified google-services.json structure: project_id={project_id}, package_match={pkg_match}, has_web_oauth={has_web_oauth}")
+          if not pkg_match:
+              print("::error::package_name in google-services.json does not match com.aistudio.nexusai.krmzpq", file=sys.stderr)
+              sys.exit(1)
+          PY
           fi
 
       - name: Build Debug APK
@@ -142,6 +173,17 @@ jobs:
               } | tee -a "$GITHUB_STEP_SUMMARY"
               exit "$EXIT_CODE"
             }
+
+      - name: Verify Generated Firebase Resources (Keys Only)
+        if: success()
+        run: |
+          GEN_VALUES="$(find app/build/generated/res -path '*processDebugGoogleServices*/values/values.xml' 2>/dev/null | head -n 1 || true)"
+          if [ -n "$GEN_VALUES" ] && [ -s "$GEN_VALUES" ]; then
+            echo "Checking generated resource keys (values redacted):"
+            grep -oE 'name="[^"]+"' "$GEN_VALUES" | sort -u
+          else
+            echo "::warning::No processDebugGoogleServices values.xml generated (google-services.json absent)."
+          fi
 
       - name: Run Android Unit & Robolectric Tests
         shell: bash
@@ -192,6 +234,10 @@ jobs:
           path: dist/nexus-ai-debug.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Remove Secret-Restored google-services.json
+        if: always() && env.GS_FROM_SECRET == 'true'
+        run: rm -f app/google-services.json
 
   github-release:
     name: Publish APK to GitHub Release
