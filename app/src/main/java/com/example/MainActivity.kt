@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -49,7 +50,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -78,6 +82,9 @@ import com.example.data.WorkspaceRepository
 import com.example.data.configureAppCheck
 import com.example.ui.NexusViewModel
 import com.example.ui.SportsViewModel
+import com.example.ui.StartupDiagnostics
+import com.example.ui.StartupErrorScreen
+import com.example.ui.StartupIssue
 import com.example.ui.StreamState
 import com.example.ui.auth.AuthScreen
 import com.example.ui.i18n.AppStrings
@@ -95,10 +102,8 @@ import com.example.ui.theme.NexusAiTheme
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.SlateCard
 import com.example.ui.theme.TextSecondary
-import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
-import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -124,7 +129,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        configureAppCheck(this, intent)
+        StartupDiagnostics.installCrashLogger(this)
+        Log.i(StartupDiagnostics.TAG, "MainActivity.onCreate started (savedInstanceState=${savedInstanceState != null})")
+
+        runCatching { configureAppCheck(this, intent) }
+            .onFailure { Log.e(StartupDiagnostics.TAG, "configureAppCheck threw unexpected error", it) }
 
         enableEdgeToEdge()
         setContent {
@@ -144,8 +153,51 @@ internal fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
 }
 
 @Composable
-fun AppNavigation(auth: FirebaseAuth = Firebase.auth) {
-    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+fun AppNavigation(auth: FirebaseAuth? = null) {
+    val context = LocalContext.current
+    var retryTick by remember { mutableIntStateOf(0) }
+    var previousCrash by remember { mutableStateOf(StartupDiagnostics.readLastCrash(context)) }
+    var runtimeIssue by remember { mutableStateOf<StartupIssue?>(null) }
+
+    val (resolvedAuth, startupIssue) = remember(auth, context, retryTick) {
+        if (auth != null) {
+            auth to null
+        } else {
+            StartupDiagnostics.resolveFirebaseAuthOrIssue(context)
+        }
+    }
+
+    val activeIssue = runtimeIssue ?: startupIssue
+    if (activeIssue != null) {
+        StartupErrorScreen(
+            issue = activeIssue,
+            onRetry = {
+                runtimeIssue = null
+                retryTick++
+            }
+        )
+        return
+    }
+
+    val crashToShow = previousCrash
+    if (crashToShow != null) {
+        StartupErrorScreen(
+            issue = crashToShow,
+            onRetry = {
+                StartupDiagnostics.clearLastCrash(context)
+                previousCrash = null
+                retryTick++
+            },
+            onDismissPreviousCrash = {
+                StartupDiagnostics.clearLastCrash(context)
+                previousCrash = null
+            }
+        )
+        return
+    }
+
+    val safeAuth = resolvedAuth ?: return
+    val currentUser by safeAuth.authStateFlow().collectAsStateWithLifecycle(initialValue = safeAuth.currentUser)
     val user = currentUser
     if (user == null) {
         AuthScreen(onAuthSuccess = {})
@@ -154,7 +206,8 @@ fun AppNavigation(auth: FirebaseAuth = Firebase.auth) {
             NexusMainShell(
                 currentUserId = user.uid,
                 userDisplayName = user.displayName,
-                userEmail = user.email
+                userEmail = user.email,
+                onStartupError = { issue -> runtimeIssue = issue }
             )
         }
     }
@@ -164,9 +217,29 @@ fun AppNavigation(auth: FirebaseAuth = Firebase.auth) {
 fun NexusMainShell(
     currentUserId: String,
     userDisplayName: String?,
-    userEmail: String?
+    userEmail: String?,
+    onStartupError: (StartupIssue) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val dbResult = remember(context) {
+        runCatching {
+            val databaseId = context.getString(R.string.firestore_database_id)
+            FirebaseFirestore.getInstance(databaseId)
+        }
+    }
+    val firestoreDb = dbResult.getOrElse { err ->
+        LaunchedEffect(err) {
+            Log.e(StartupDiagnostics.TAG, "Failed to initialize Firestore instance", err)
+            onStartupError(
+                StartupIssue(
+                    title = "Database Initialization Error",
+                    message = "Nexus AI could not connect to the cloud database configuration on startup. Copy the details below or retry.",
+                    technicalDetails = "${err::class.java.name}: ${err.message ?: "No message"}"
+                )
+            )
+        }
+        return
+    }
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { /* handled gracefully by AndroidAlertNotifier */ }
@@ -190,10 +263,8 @@ fun NexusMainShell(
                 val app = checkNotNull(this[APPLICATION_KEY]) {
                     "APPLICATION_KEY missing from CreationExtras"
                 }
-                val databaseId = app.getString(R.string.firestore_database_id)
-                val db = FirebaseFirestore.getInstance(databaseId)
                 NexusViewModel(
-                    workspaceRepo = WorkspaceRepository(db),
+                    workspaceRepo = WorkspaceRepository(firestoreDb),
                     marketRepo = MarketDataRepository(),
                     aiProvider = FirebaseGeminiAiProvider(),
                     backendClient = BackendSyncClient(),
@@ -210,13 +281,8 @@ fun NexusMainShell(
         key = "sports_$currentUserId",
         factory = viewModelFactory {
             initializer {
-                val app = checkNotNull(this[APPLICATION_KEY]) {
-                    "APPLICATION_KEY missing from CreationExtras"
-                }
-                val databaseId = app.getString(R.string.firestore_database_id)
-                val db = FirebaseFirestore.getInstance(databaseId)
                 SportsViewModel(
-                    workspaceRepo = WorkspaceRepository(db),
+                    workspaceRepo = WorkspaceRepository(firestoreDb),
                     sportsRepo = SportsDataRepository(),
                     sportsAiProvider = FirebaseGeminiSportsProvider(),
                     currentUserId = currentUserId

@@ -360,21 +360,51 @@ fun BrowserScreen(
 
         // Secure Android WebView
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            androidx.compose.runtime.key(activeTab.id) {
-                AndroidView(
-                    factory = { ctx ->
-                        WebView(ctx).apply {
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.allowFileAccess = false
-                            settings.allowContentAccess = false
-                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                            settings.setSupportZoom(true)
-                            settings.builtInZoomControls = true
-                            settings.displayZoomControls = false
-                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+            var webViewInitError by remember(activeTab.id) { mutableStateOf<String?>(null) }
+            if (webViewInitError != null) {
+                Surface(
+                    color = GraphiteSurface,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp)
+                        .border(1.dp, HairlineBorder, RoundedCornerShape(14.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Browser Engine Unavailable",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = LossCrimson
+                        )
+                        Text(
+                            text = "Android System WebView failed to initialize on this device: ${webViewInitError.orEmpty()}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
+                }
+            } else {
+                androidx.compose.runtime.key(activeTab.id) {
+                    AndroidView(
+                        factory = { ctx ->
+                            runCatching {
+                                WebView(ctx).apply {
+                                    settings.javaScriptEnabled = true
+                                    settings.domStorageEnabled = true
+                                    settings.allowFileAccess = false
+                                    settings.allowContentAccess = false
+                                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                    settings.setSupportZoom(true)
+                                    settings.builtInZoomControls = true
+                                    settings.displayZoomControls = false
+                                    runCatching {
+                                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+                                    }
 
-                            webViewClient = object : WebViewClient() {
+                                    webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(
                                     view: WebView?,
                                     request: WebResourceRequest?
@@ -425,12 +455,17 @@ fun BrowserScreen(
                                 }
                             }
 
-                            webViews[activeTab.id] = this
-                            loadUrl(activeTab.url)
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
+                                    webViews[activeTab.id] = this
+                                    loadUrl(activeTab.url)
+                                }
+                            }.getOrElse { err ->
+                                webViewInitError = err.message ?: err::class.java.simpleName
+                                android.view.View(ctx)
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
         }
     }
