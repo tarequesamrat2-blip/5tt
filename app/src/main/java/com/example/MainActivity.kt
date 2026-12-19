@@ -145,8 +145,11 @@ class MainActivity : ComponentActivity() {
 }
 
 internal fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
+    trySend(currentUser)
     val listener = FirebaseAuth.AuthStateListener { auth ->
-        trySend(auth.currentUser)
+        val u = auth.currentUser
+        Log.i("Auth", "AuthStateListener changed: signedIn=${u != null}, uid=${u?.uid?.take(6) ?: "none"}")
+        trySend(u)
     }
     addAuthStateListener(listener)
     awaitClose { removeAuthStateListener(listener) }
@@ -198,9 +201,22 @@ fun AppNavigation(auth: FirebaseAuth? = null) {
 
     val safeAuth = resolvedAuth ?: return
     val currentUser by safeAuth.authStateFlow().collectAsStateWithLifecycle(initialValue = safeAuth.currentUser)
-    val user = currentUser
+    var directSignedInUser by remember(safeAuth) { mutableStateOf<FirebaseUser?>(null) }
+    LaunchedEffect(currentUser) {
+        if (currentUser != null || safeAuth.currentUser == null) {
+            directSignedInUser = currentUser
+        }
+    }
+    val user = currentUser ?: directSignedInUser ?: safeAuth.currentUser
     if (user == null) {
-        AuthScreen(onAuthSuccess = {})
+        AuthScreen(
+            onAuthSuccess = {
+                safeAuth.currentUser?.let { directSignedInUser = it }
+            },
+            onAuthUser = { signedInUser ->
+                directSignedInUser = signedInUser
+            }
+        )
     } else {
         key(user.uid) {
             NexusMainShell(

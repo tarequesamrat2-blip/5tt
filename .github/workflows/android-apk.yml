@@ -174,7 +174,7 @@ jobs:
               exit "$EXIT_CODE"
             }
 
-      - name: Verify Generated Firebase Resources (Keys Only)
+      - name: Verify Generated Firebase Resources & Signing SHA-1 (No Secrets)
         if: success()
         run: |
           GEN_VALUES="$(find app/build/generated/res -path '*processDebugGoogleServices*/values/values.xml' 2>/dev/null | head -n 1 || true)"
@@ -183,6 +183,30 @@ jobs:
             grep -oE 'name="[^"]+"' "$GEN_VALUES" | sort -u
           else
             echo "::warning::No processDebugGoogleServices values.xml generated (google-services.json absent)."
+          fi
+
+          APKSIGNER="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$APKSIGNER" ] && [ -s app/build/outputs/apk/debug/app-debug.apk ]; then
+            APK_SHA1="$("$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | grep -i 'SHA-1 digest:' | head -n 1 | awk '{print tolower($NF)}')"
+            echo "Built APK public signing SHA-1: ${APK_SHA1}"
+            if [ -s app/google-services.json ] && [ -n "$APK_SHA1" ]; then
+              APK_SHA1="$APK_SHA1" python3 - <<'PY'
+          import json, os, pathlib, sys
+          apk_sha1 = os.environ["APK_SHA1"].strip().lower().replace(":", "")
+          data = json.loads(pathlib.Path("app/google-services.json").read_text())
+          registered = {
+              (o.get("android_info") or {}).get("certificate_hash", "").strip().lower().replace(":", "")
+              for c in (data.get("client") or [])
+              for o in (c.get("oauth_client") or [])
+              if o.get("client_type") == 1
+          }
+          registered.discard("")
+          matched = apk_sha1 in registered
+          print(f"Firebase OAuth SHA-1 registered={sorted(registered)}, apk_sha1_matches={matched}")
+          if not matched:
+              print(f"::warning::Built APK SHA-1 ({apk_sha1}) is NOT registered in app/google-services.json. Google Sign-In will fail with DEVELOPER_ERROR/reauth failed until this SHA-1 is added in Firebase Console!")
+          PY
+            fi
           fi
 
       - name: Run Android Unit & Robolectric Tests
