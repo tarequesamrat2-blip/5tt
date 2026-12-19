@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Nexus AI</string>
+    <string name="app_name">TAS AI</string>
     <string name="tagline">One Browser. One AI. One Control Center.</string>
     <string name="simulation_notice">Market research &amp; virtual paper trading only. No real-money execution.</string>
     <string name="nav_home">Home</string>

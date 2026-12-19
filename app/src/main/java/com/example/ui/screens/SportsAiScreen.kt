@@ -348,7 +348,7 @@ private fun UnavailableFeedCard(sportName: String, message: String) {
             }
             Text(message, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
             Text(
-                text = "Insufficient Data — Nexus AI never fabricates match fixtures, scores, or betting odds when authorized APIs return empty.",
+                text = "Insufficient Data — TAS AI never fabricates match fixtures, scores, or betting odds when authorized APIs return empty.",
                 style = MonoTextStyles.Caption,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

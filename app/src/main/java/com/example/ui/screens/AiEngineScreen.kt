@@ -699,7 +699,7 @@ fun AiEngineScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("NEXUS AI Interactive Assistant", style = MaterialTheme.typography.titleMedium, color = ElectricCyan)
+                        Text("TAS AI Interactive Assistant", style = MaterialTheme.typography.titleMedium, color = ElectricCyan)
                         if (uiState.chatMessages.isNotEmpty()) {
                             TextButton(onClick = onClearAiChat) {
                                 Text("Clear", color = TextSecondary)
@@ -743,7 +743,7 @@ fun AiEngineScreen(
                                 ) {
                                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(
-                                            text = if (isUser) "You" else "Nexus AI (Gemini)",
+                                            text = if (isUser) "You" else "TAS AI (Gemini)",
                                             style = MonoTextStyles.Caption,
                                             color = if (isUser) ElectricCyan else ProfitEmerald
                                         )

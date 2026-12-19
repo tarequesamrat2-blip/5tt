@@ -267,7 +267,7 @@ fun AuthScreen(
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.nexus_hero_banner_1797419057477),
-                    contentDescription = "Nexus AI Financial Research Horizon",
+                    contentDescription = "TAS AI Financial Research Horizon",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -284,7 +284,7 @@ fun AuthScreen(
                 ) {
                     Column {
                         Text(
-                            text = "NEXUS AI",
+                            text = "TAS AI",
                             style = MaterialTheme.typography.displaySmall,
                             color = ElectricCyan
                         )

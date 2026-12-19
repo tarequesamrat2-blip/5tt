@@ -233,7 +233,7 @@ fun NexusMainShell(
             onStartupError(
                 StartupIssue(
                     title = "Database Initialization Error",
-                    message = "Nexus AI could not connect to the cloud database configuration on startup. Copy the details below or retry.",
+                    message = "TAS AI could not connect to the cloud database configuration on startup. Copy the details below or retry.",
                     technicalDetails = "${err::class.java.name}: ${err.message ?: "No message"}"
                 )
             )

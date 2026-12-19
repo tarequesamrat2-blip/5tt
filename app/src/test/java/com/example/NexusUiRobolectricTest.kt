@@ -66,19 +66,19 @@ class NexusUiRobolectricTest {
     @Test
     fun `app metadata and timezone defaults are configured`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        assertEquals("Nexus AI", context.getString(R.string.app_name))
+        assertEquals("TAS AI", context.getString(R.string.app_name))
         assertTrue(context.getString(R.string.firestore_database_id).isNotBlank())
     }
 
     @Test
-    fun `auth screen renders Nexus AI identity and Google Sign In button`() {
+    fun `auth screen renders TAS AI identity and Google Sign In button`() {
         composeRule.setContent {
             NexusAiTheme {
                 AuthScreen(onAuthSuccess = {})
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("NEXUS AI").assertIsDisplayed()
+        composeRule.onNodeWithText("TAS AI").assertIsDisplayed()
         composeRule.onNodeWithTag("google_sign_in_button").performScrollTo().assertIsDisplayed()
     }
 

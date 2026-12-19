@@ -123,7 +123,7 @@ object StartupDiagnostics {
         }
         return StartupIssue(
             title = "Previous Launch Crashed",
-            message = "Nexus AI captured a crash from the previous session ($formattedTime). Share the diagnostic details below if this keeps happening.",
+            message = "TAS AI captured a crash from the previous session ($formattedTime). Share the diagnostic details below if this keeps happening.",
             technicalDetails = "$summary\n\n$trace".trim(),
             canRetry = true,
             isPreviousCrash = true
@@ -172,7 +172,7 @@ object StartupDiagnostics {
             Log.e(TAG, "Failed to initialize FirebaseAuth during startup", t)
             null to StartupIssue(
                 title = "Startup Initialization Error",
-                message = "Nexus AI prevented an immediate crash during startup. Review or copy the error details below to diagnose the issue.",
+                message = "TAS AI prevented an immediate crash during startup. Review or copy the error details below to diagnose the issue.",
                 technicalDetails = "${t::class.java.name}: ${t.message ?: "No error message"}\n\n" +
                     t.stackTraceToString().lineSequence().take(18).joinToString("\n"),
                 canRetry = true
@@ -218,7 +218,7 @@ fun StartupErrorScreen(
                 )
                 Column {
                     Text(
-                        text = "NEXUS AI",
+                        text = "TAS AI",
                         style = MaterialTheme.typography.labelMedium,
                         color = ElectricCyan
                     )
@@ -279,7 +279,7 @@ fun StartupErrorScreen(
                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                             clipboard?.setPrimaryClip(
                                 ClipData.newPlainText(
-                                    "Nexus AI Startup Diagnostics",
+                                    "TAS AI Startup Diagnostics",
                                     "${issue.title}\n\n${issue.technicalDetails}"
                                 )
                             )
